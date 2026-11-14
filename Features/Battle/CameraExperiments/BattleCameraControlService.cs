@@ -165,7 +165,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _distance = Math.Max(1.5f, Math.Min(1200f, _distance - scroll * ScrollStep));
                 if (_firstPersonNow && FirstPerson) FollowFirstPerson();
                 ApplyPose(camera);
-                UpdateCharacterBillboards(camera);
+                UpdateCharacterBillboards();
             } catch (Exception ex) {
                 if (DateTime.UtcNow >= _warnAt) {
                     _warnAt = DateTime.UtcNow.AddSeconds(30);

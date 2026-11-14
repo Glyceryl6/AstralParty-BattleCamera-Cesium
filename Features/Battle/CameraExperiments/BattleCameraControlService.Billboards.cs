@@ -10,9 +10,10 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private readonly Dictionary<Transform, Quaternion> _originalRotations = new Dictionary<Transform, Quaternion>();
         private const int MaxBillboards = 80;
 
-        private void UpdateCharacterBillboards(UnityEngine.Camera camera) {
+        private void UpdateCharacterBillboards() {
+            Camera? camera = CesiumLoader.SDK.Cameras.CameraService.GetMainCamera();
             if (!_active || !GameLogicManager.hasInstance ||
-                !SafeTransformAccess.TryTransform(camera, out Transform cameraTransform) ||
+                !SafeTransformAccess.TryCameraTransform(camera, out Transform cameraTransform) ||
                 !SafeTransformAccess.TryRotation(cameraTransform, out Quaternion viewRotation)) return;
             VisitLiveSprites(sprite => {
                 if (!_originalRotations.ContainsKey(sprite) &&
@@ -41,7 +42,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             int count = Math.Min(MaxBillboards, battle.PlayerDatas.Count);
             for (int i = 0; i < count; i++) {
                 Character? character = battle.PlayerDatas[i]?.CharacterInst;
-                if (character == null || !SafeTransformAccess.TryTransform(character, out Transform actor) ||
+                if (character == null || !SafeTransformAccess.TryCharacterTransform(character, out Transform actor) ||
                     !SafeTransformAccess.TryFirstChild(actor, out Transform visual)) continue;
                 action(visual);
             }

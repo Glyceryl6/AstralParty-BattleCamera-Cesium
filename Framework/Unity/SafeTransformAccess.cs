@@ -2,7 +2,6 @@ using System;
 using System.Runtime.CompilerServices;
 using Core.Unit;
 using UnityEngine;
-using Component = System.ComponentModel.Component;
 
 namespace BattleCamera.Framework.Unity {
     /// <summary>
@@ -15,7 +14,7 @@ namespace BattleCamera.Framework.Unity {
         // Some trimmed UnityEngine.CoreModule reference sets omit Component.transform.
         // The ordinary non-generic GetComponent(Type) entrypoint is available
         // on both Camera and Core.Unit.Character without that property.
-        private static Transform RawTransform(Component value) => value.GetComponent(typeof(Transform)) as Transform;
+        private static Transform RawTransform(Component value) => value.transform;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static Vector3 RawPosition(Transform value) => value.position;
@@ -32,11 +31,17 @@ namespace BattleCamera.Framework.Unity {
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RawSetRotation(Transform value, Quaternion rotation) => value.rotation = rotation;
 
-        internal static bool TryTransform(Character component, out Transform result) {
+        internal static bool TryTransform(Character component, out Transform? result) {
             result = null;
             try { result = component == null ? null : RawTransform(component); return result != null; }
             catch (Exception) { return false; }
         }
+
+        internal static bool TryCameraTransform(UnityEngine.Camera? camera, out Transform result) =>
+            TryTransform((Component)camera, out result);
+
+        internal static bool TryCharacterTransform(Core.Unit.Character character, out Transform result) =>
+            TryTransform((Component)character, out result);
 
         internal static bool TryPosition(Transform transform, out Vector3 value) {
             value = default;
