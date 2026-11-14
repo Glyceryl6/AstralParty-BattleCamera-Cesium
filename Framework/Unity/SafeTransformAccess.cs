@@ -12,7 +12,10 @@ namespace BattleCamera.Framework.Unity {
     /// </summary>
     internal static class SafeTransformAccess {
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static Transform RawTransform(Component value) => value.transform;
+        // Some trimmed UnityEngine.CoreModule reference sets omit Component.transform.
+        // The ordinary non-generic GetComponent(Type) entrypoint is available
+        // on both Camera and Core.Unit.Character without that property.
+        private static Transform RawTransform(Component value) => value.GetComponent(typeof(Transform)) as Transform;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static Vector3 RawPosition(Transform value) => value.position;
