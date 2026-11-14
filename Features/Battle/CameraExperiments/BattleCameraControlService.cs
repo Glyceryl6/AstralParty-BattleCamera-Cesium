@@ -4,19 +4,21 @@ using CesiumLoader.SDK.Cameras;
 using CesiumLoader.SDK.Inputs;
 using CesiumLoader.SDK.Logging;
 using CesiumLoader.SDK.UserInterface;
+using Core.Mark;
 using Core.Scene;
+using Core.Unit;
+using FairyGUI;
 using GameLogic;
 using UI;
 using UnityEngine;
 
 namespace BattleCamera.Features.Battle.CameraExperiments {
     /// <summary>
-    /// Native battle-camera experiments ported to Cesium's safe CameraService.
-    /// Replaces the old GameAssembly static-field detours with reversible
-    /// camera snapshots. Never moves map colliders or game characters.
+    /// Always-on battle camera. F6 only toggles free-look while first-person is active;
+    /// player focus remains the game's native portrait-click behavior.
     /// </summary>
     internal sealed partial class BattleCameraControlService : IDisposable {
-        private UnityEngine.Camera? _owned;
+        private Camera? _owned;
         private CameraState _saved;
         private bool _active;
         private bool _freeLook;
@@ -26,13 +28,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private float _pitch;
         private float _distance = 30f;
         private float _lastDistance = 30f;
-        private HotkeyChord _firstPersonKey;
         private HotkeyChord _freeLookKey;
-        private HotkeyChord _resetKey;
-        private HotkeyChord _focusSelfKey;
-        private HotkeyChord _focusMonsterKey;
         private DateTime _warnAt = DateTime.MinValue;
-        private int _monsterIndex = -1;
 
         internal bool Enabled { get; set; }
         internal bool ZoomOrbit { get; set; }
@@ -45,15 +42,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         internal bool Active => _active;
         internal bool InBattle => Enabled && GameLogicManager.hasInstance && BattleSceneActive();
 
-        internal void Configure(string firstPerson, string freeLook, string reset, string focusSelf, string focusMonster) {
-            _firstPersonKey = HotkeyChord.Parse(firstPerson);
-            _freeLookKey = HotkeyChord.Parse(freeLook);
-            _resetKey = HotkeyChord.Parse(reset);
-            _focusSelfKey = HotkeyChord.Parse(focusSelf);
-            _focusMonsterKey = HotkeyChord.Parse(focusMonster);
-        }
+        internal void Configure(string freeLook) => _freeLookKey = HotkeyChord.Parse(freeLook);
 
-        // Panel switches are in-memory only: the MOD itself is always enabled.
         internal bool GetOption(int index) => index == 0 ? ZoomOrbit :
             index == 1 ? Unbounded : index == 2 && FirstPerson;
 
@@ -80,35 +70,36 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             switch (index) {
                 case 0: Sensitivity = Math.Max(.25f, Math.Min(8f, Sensitivity + delta * .25f)); break;
                 case 1: PanSpeed = Math.Max(.25f, Math.Min(12f, PanSpeed + delta * .25f)); break;
-                case 2: ScrollStep = Math.Max(1f, Math.Min(40f, ScrollStep + delta * 1f)); break;
+                case 2: ScrollStep = Math.Max(1f, Math.Min(40f, ScrollStep + delta)); break;
                 case 3: EyeHeight = Math.Max(.5f, Math.Min(10f, EyeHeight + delta * .25f)); break;
             }
         }
 
-        // A click on the panel should focus immediately; otherwise acquiring
-        // the camera in the next Tick would overwrite the requested target.
+        private void ToggleFirstPerson() {
+            if (!FirstPerson) return;
+            _firstPersonNow = !_firstPersonNow;
+            if (_firstPersonNow) {
+                _lastDistance = _distance;
+                _distance = 1f;
+            } else {
+                _freeLook = false;
+                _distance = Math.Max(2f, _lastDistance);
+            }
+        }
+
         internal void PanelAction(int index) {
-            if (!Enabled || !InBattle || FightOverlayVisible()) return;
+            if (index != 0 || !FirstPerson || !InBattle || FightOverlayVisible()) return;
             try {
-                UnityEngine.Camera camera = CameraService.GetMainCamera();
+                Camera camera = CameraService.GetMainCamera();
                 if (camera == null || !CameraService.IsCameraAlive(camera)) return;
                 if (_owned != null && !ReferenceEquals(camera, _owned)) Release();
                 if (!_active && !Acquire(camera)) return;
-                switch (index) {
-                    case 0:
-                        if (!FirstPerson) return;
-                        _firstPersonNow = !_firstPersonNow;
-                        if (_firstPersonNow) { _lastDistance = _distance; _distance = 1f; }
-                        else { _freeLook = false; _distance = Math.Max(2f, _lastDistance); }
-                        break;
-                    case 1: FocusSelf(); break;
-                    case 2: FocusNextMonster(); break;
-                    default: return;
-                }
+                ToggleFirstPerson();
                 if (_firstPersonNow) FollowFirstPerson();
+                else if (HasNativeFollowTarget) FollowNativeTarget();
                 ApplyPose(camera);
             } catch (Exception ex) {
-                SdkLog.Warn("BattleCamera", "控制面板操作失败：" + ex.Message);
+                SdkLog.Warn("BattleCamera", "第一人称切换失败：" + ex.Message);
                 Release();
             }
         }
@@ -121,33 +112,41 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             }
             if (FightOverlayVisible() || UiService.IsAnyWindowOpen()) return;
             try {
-                UnityEngine.Camera camera = CameraService.GetMainCamera();
+                Camera camera = CameraService.GetMainCamera();
                 if (camera == null || !CameraService.IsCameraAlive(camera)) { Release(); return; }
                 if (_owned != null && !ReferenceEquals(camera, _owned)) Release();
-                if (_resetKey.Pressed()) { Release(); return; }
-                bool toggleFirst = _firstPersonKey.Pressed();
-                bool toggleLook = _freeLookKey.Pressed();
-                bool focusSelf = _focusSelfKey.Pressed();
-                bool focusMonster = _focusMonsterKey.Pressed();
+                bool toggleLook = _freeLookKey.Pressed() && _firstPersonNow;
+                if (toggleLook) _freeLook = !_freeLook;
+                // The game's own portrait buttons call CameraManager.MoveCameraToPlayer.
+                // We only follow that selected Character; dragging the map cancels it.
+                Character? portraitTarget = null;
+                bool pointerOverPortrait = Input.GetMouseButton(0) && TryGetPortraitAtPointer(out portraitTarget);
+                bool mapPointerHeld = !pointerOverPanel && !pointerOverPortrait &&
+                    !Stage.isTouchOnUI && Input.GetMouseButton(0);
+                if (mapPointerHeld) {
+                    if (Input.GetMouseButtonDown(0)) CancelNativeFollow();
+                    _nativeFocusSuppressed = true;
+                    UpdateNativeFocusBaseline();
+                    // With free movement disabled, release our camera override so
+                    // the original FreeCameraObject can handle the map drag.
+                    if (!Unbounded || _firstPersonNow) { Release(); _nativeFocusSuppressed = true; return; }
+                } else {
+                    if (Input.GetMouseButtonDown(0) && pointerOverPortrait && portraitTarget != null &&
+                        !MarkInputConsume.IsConsumed()) {
+                        _nativeFocusSuppressed = false;
+                        StartNativeFollow(portraitTarget);
+                    }
+                    if (!_nativeFocusSuppressed) TrackNativeFocus();
+                }
+
                 float scroll = pointerOverPanel ? 0f : InputService.GetMouseScroll();
                 bool rotate = !pointerOverPanel && ZoomOrbit && InputService.IsMouseButtonHeld(1);
-                bool pan = !pointerOverPanel && Unbounded && !_firstPersonNow && InputService.IsMouseButtonHeld(0);
-                if (!toggleFirst && !toggleLook && !focusSelf && !focusMonster &&
-                    !rotate && !pan && Math.Abs(scroll) < .001f && !_active) return;
+                bool pan = !pointerOverPanel && Unbounded && !_firstPersonNow &&
+                    InputService.IsMouseButtonHeld(0) && !Stage.isTouchOnUI;
+                bool nativeFollow = HasNativeFollowTarget;
+                if (!toggleLook && !rotate && !pan && Math.Abs(scroll) < .001f &&
+                    !nativeFollow && !_active) return;
                 if (!_active && !Acquire(camera)) return;
-
-                if (toggleFirst && FirstPerson) {
-                    _firstPersonNow = !_firstPersonNow;
-                    if (_firstPersonNow) {
-                        _lastDistance = _distance;
-                        _distance = 1f;
-                    } else {
-                        _distance = Math.Max(2f, _lastDistance);
-                    }
-                }
-                if (toggleLook && _firstPersonNow) _freeLook = !_freeLook;
-                if (focusSelf) FocusSelf();
-                if (focusMonster) FocusNextMonster();
 
                 if (rotate || (_firstPersonNow && _freeLook)) {
                     _yaw += InputService.GetAxis("Mouse X") * Sensitivity;
@@ -155,6 +154,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _pitch = Math.Max(-85f, Math.Min(85f, _pitch));
                 }
                 if (pan) {
+                    // A map drag is the native gesture that releases automatic portrait focus.
+                    CancelNativeFollow();
                     float deltaX = InputService.GetAxis("Mouse X") * PanSpeed;
                     float deltaY = InputService.GetAxis("Mouse Y") * PanSpeed;
                     double heading = _yaw * Math.PI / 180d;
@@ -164,6 +165,9 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 if (Math.Abs(scroll) >= .001f && ZoomOrbit && !_firstPersonNow)
                     _distance = Math.Max(1.5f, Math.Min(1200f, _distance - scroll * ScrollStep));
                 if (_firstPersonNow && FirstPerson) FollowFirstPerson();
+                else if (_nativeFollowCharacter != null) FollowNativeTarget();
+                else if (_hasNativeFocusTarget) EaseToNativeFocus(_lastNativeFocusTarget);
+
                 ApplyPose(camera);
                 UpdateCharacterBillboards();
             } catch (Exception ex) {
@@ -174,8 +178,10 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 Release();
             }
         }
-        
-        private bool Acquire(UnityEngine.Camera camera) {
+
+        internal void ResetView() => Release();
+
+        private bool Acquire(Camera camera) {
             _saved = CameraService.CaptureState(camera);
             if (!_saved.Valid || !CameraService.TryGetCenterRay(camera, out Vector3 eye, out Vector3 direction)) return false;
             _owned = camera;
@@ -188,7 +194,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             return true;
         }
 
-        private void ApplyPose(UnityEngine.Camera camera) {
+        private void ApplyPose(Camera camera) {
             double yaw = _yaw * Math.PI / 180d;
             double pitch = _pitch * Math.PI / 180d;
             Vector3 forward = new Vector3((float)(Math.Sin(yaw) * Math.Cos(pitch)),
@@ -206,7 +212,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
 
         private static bool FightOverlayVisible() {
             FightWindow fight = UIManager.inst.Fight;
-            return fight != null && fight.isShowing;
+            return fight is { isShowing: true };
         }
 
         internal void Release() {
@@ -220,6 +226,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _active = false;
             _firstPersonNow = false;
             _freeLook = false;
+            ResetNativeFocusTracking();
         }
 
         internal void OnSceneChanged() {
@@ -229,6 +236,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _active = false;
             _firstPersonNow = false;
             _freeLook = false;
+            ResetNativeFocusTracking();
             CameraService.InvalidateCaches();
         }
 

@@ -1,5 +1,5 @@
-using AstralProbe.Features.Battle.CameraExperiments;
-using AstralProbe.Features.Battle.CameraExperiments.Configuration;
+using BattleCamera.Features.Battle.CameraExperiments;
+using BattleCamera.Features.Battle.CameraExperiments.Configuration;
 using BattleCamera.Framework.Settings;
 using CesiumLoader.SDK.Mods;
 using CesiumLoader.SDK.UserInterface;
@@ -16,7 +16,7 @@ namespace BattleCamera {
         private BattleCameraPanel? _panel;
 
         public override string Name => "BattleCamera";
-        public override string Version => "0.2.1";
+        public override string Version => "0.2.2";
         public override string Description => "战斗相机：常驻镜头控制、游戏内控制面板、原版快捷键设置";
 
         public override void OnLoad() => Log.Info("战斗相机已加载");
@@ -45,14 +45,13 @@ namespace BattleCamera {
             RefreshHotkeys();
         }
 
-        // The only persistent settings are the five key assignments.
+        // The only persistent setting is the native free-look shortcut (F6).
         public override void OnConfigChanged() => RefreshHotkeys();
 
         private void RefreshHotkeys() {
             if (_camera == null) return;
             if (Config != null) _keys.Reload(Config);
-            _camera.Configure(_keys.FirstPersonShortcut, _keys.FreeLookShortcut,
-                _keys.ResetShortcut, _keys.FocusSelfShortcut, _keys.FocusMonsterShortcut);
+            _camera.Configure(_keys.FreeLookShortcut);
         }
 
         public override void OnUpdate() {

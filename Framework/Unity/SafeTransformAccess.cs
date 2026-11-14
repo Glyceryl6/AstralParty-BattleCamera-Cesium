@@ -1,6 +1,5 @@
 using System;
 using System.Runtime.CompilerServices;
-using Core.Unit;
 using UnityEngine;
 
 namespace BattleCamera.Framework.Unity {
@@ -14,7 +13,11 @@ namespace BattleCamera.Framework.Unity {
         // Some trimmed UnityEngine.CoreModule reference sets omit Component.transform.
         // The ordinary non-generic GetComponent(Type) entrypoint is available
         // on both Camera and Core.Unit.Character without that property.
-        private static Transform RawTransform(Component value) => value.transform;
+        private static Transform? RawTransform(Component value) {
+            if (value == null) return null;
+            Component transformComponent = value.GetComponent(typeof(Transform));
+            return transformComponent as Transform;
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static Vector3 RawPosition(Transform value) => value.position;
@@ -31,17 +34,17 @@ namespace BattleCamera.Framework.Unity {
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RawSetRotation(Transform value, Quaternion rotation) => value.rotation = rotation;
 
-        internal static bool TryTransform(Character component, out Transform? result) {
+        internal static bool TryTransform(Component component, out Transform? result) {
             result = null;
             try { result = component == null ? null : RawTransform(component); return result != null; }
             catch (Exception) { return false; }
         }
 
-        internal static bool TryCameraTransform(UnityEngine.Camera? camera, out Transform result) =>
+        internal static bool TryCameraTransform(Camera? camera, out Transform? result) =>
             TryTransform((Component)camera, out result);
 
-        internal static bool TryCharacterTransform(Core.Unit.Character character, out Transform result) =>
-            TryTransform((Component)character, out result);
+        internal static bool TryCharacterTransform(Core.Unit.Character character, out Transform? result) =>
+            TryTransform(character, out result);
 
         internal static bool TryPosition(Transform transform, out Vector3 value) {
             value = default;
@@ -55,7 +58,7 @@ namespace BattleCamera.Framework.Unity {
             catch (Exception) { return false; }
         }
 
-        internal static bool TryFirstChild(Transform transform, out Transform result) {
+        internal static bool TryFirstChild(Transform transform, out Transform? result) {
             result = null;
             try { if (transform == null || RawChildCount(transform) <= 0) return false;
                 result = RawChild(transform, 0); return result != null; }

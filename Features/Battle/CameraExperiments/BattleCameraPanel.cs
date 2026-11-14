@@ -4,7 +4,7 @@ using FairyGUI;
 using UI;
 using UnityEngine;
 
-namespace AstralProbe.Features.Battle.CameraExperiments {
+namespace BattleCamera.Features.Battle.CameraExperiments {
     /// <summary>
     /// Runtime-only camera controls. This is not a configuration page: only
     /// shortcut assignments are persisted through NativeHotkeyRegistry.
@@ -15,16 +15,14 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
         private const float Width = 350f;
         private const float HeaderWidth = 182f;
         private const float HeaderHeight = 43f;
-        private const float BodyHeight = 458f;
+        private const float BodyHeight = 412f;
         private static readonly string[] Toggles = {
             "滚轮缩放 / 右键旋转", "自由移动镜头", "第一人称跟随"
         };
         private static readonly string[] Adjustments = {
             "视角灵敏度", "平移速度", "滚轮速度", "第一人称高度"
         };
-        private static readonly string[] Actions = {
-            "切换第一人称", "定位自己的角色", "定位下个怪物"
-        };
+        private static readonly string[] Actions = { "切换第一人称" };
 
         private readonly UISetting_Com_Toggle[] _toggles = new UISetting_Com_Toggle[3];
         private readonly GTextField[] _values = new GTextField[4];
@@ -34,8 +32,6 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
         private GTextField? _resetText;
         private GRoot? _owner;
         private bool _expanded;
-        private bool _confirmReset;
-        private DateTime _confirmUntil;
         private DateTime _retryAt;
         private DateTime _loadRetryAt;
         private bool _loading;
@@ -75,10 +71,6 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
                 _header.title = _expanded ? "战斗相机  ▴" : "战斗相机  ▾";
             }
             if (_details != null) _details.visible = _expanded;
-            if (_confirmReset && DateTime.UtcNow > _confirmUntil) {
-                _confirmReset = false;
-                if (_resetText != null) _resetText.text = "恢复原版视角（点击两次）";
-            }
             if (!_expanded) return;
             for (int i = 0; i < _toggles.Length; i++) {
                 if (_toggles[i] != null && ReadSwitch != null)
@@ -133,7 +125,7 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
                 UISetting_Item_Title heading = UISetting_Item_Title.CreateInstance();
                 heading.SetSize(HeaderWidth, HeaderHeight - 2f);
                 heading.title = "战斗相机  ▾";
-                heading.onClick.Set(() => { _expanded = !_expanded; _confirmReset = false; });
+                heading.onClick.Set((EventCallback0)(() => { _expanded = !_expanded; }));
                 container.AddChild(heading);
                 _header = heading;
 
@@ -151,11 +143,11 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
                     AddLabel(body, Toggles[i], 16, 14f, 8f + i * 43f, 246f, 34f);
                     UISetting_Com_Toggle toggle = UISetting_Com_Toggle.CreateInstance();
                     toggle.SetXY(Width - toggle.width - 16f, 10f + i * 43f);
-                    toggle.onClick.Set(() => {
+                    toggle.onClick.Set((EventCallback0)(() => {
                         bool next = !(ReadSwitch?.Invoke(index) ?? toggle.selected);
                         OnSwitch?.Invoke(index, next);
                         toggle.selected = next;
-                    });
+                    }));
                     body.AddChild(toggle);
                     _toggles[i] = toggle;
                 }
@@ -174,20 +166,11 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
                     AddClickControl(body, Actions[i], 12f, 318f + 34f * i, Width - 24f, 30f,
                         () => OnAction?.Invoke(index));
                 }
-                var reset = AddLabel(body, "恢复原版视角（点击两次）", 16, 12f, 420f,
-                    Width - 24f, 25f);
-                reset.touchable = true;
-                reset.onClick.Set(() => {
-                    if (!_confirmReset || DateTime.UtcNow > _confirmUntil) {
-                        _confirmReset = true;
-                        _confirmUntil = DateTime.UtcNow.AddSeconds(6);
-                        reset.text = "请再次点击确认恢复视角";
-                    } else {
-                        _confirmReset = false;
-                        reset.text = "恢复原版视角（点击两次）";
-                        OnReset?.Invoke();
-                    }
-                });
+                AddClickControl(body, "恢复原版视角", 12f, 352f, Width - 24f, 30f,
+                    () => OnReset?.Invoke());
+                var reset = AddLabel(body, "F6 仅在第一人称模式下切换自由环顾", 13, 12f, 386f,
+                    Width - 24f, 22f);
+                reset.touchable = false;
                 _resetText = reset;
                 body.visible = false;
                 return true;
@@ -226,7 +209,7 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
             button.title.verticalAlign = VertAlignType.Middle;
             button.title.SetXY(0f, 0f);
             button.title.SetSize(width, height);
-            button.onClick.Set(action);
+            button.onClick.Set((EventCallback0)(() => action()));
             parent.AddChild(button);
         }
 
@@ -241,7 +224,6 @@ namespace AstralProbe.Features.Battle.CameraExperiments {
             _header = null;
             _resetText = null;
             _expanded = false;
-            _confirmReset = false;
             Array.Clear(_toggles, 0, _toggles.Length);
             Array.Clear(_values, 0, _values.Length);
         }
