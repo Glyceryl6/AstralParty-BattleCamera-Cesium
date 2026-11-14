@@ -1,0 +1,10 @@
+{
+  "id": "BattleCamera",
+  "name": "战斗相机",
+  "version": "0.2.0",
+  "author": "Community contributors",
+  "description": "常驻战斗相机，仅支持原版按键设置",
+  "permissions": 1,
+  "sdkVersion": "2.8.6",
+  "dependencies": []
+}
