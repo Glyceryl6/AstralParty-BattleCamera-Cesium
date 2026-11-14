@@ -53,7 +53,67 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _focusMonsterKey = HotkeyChord.Parse(focusMonster);
         }
 
-        internal void Tick() {
+        // Panel switches are in-memory only: the MOD itself is always enabled.
+        internal bool GetOption(int index) => index == 0 ? ZoomOrbit :
+            index == 1 ? Unbounded : index == 2 && FirstPerson;
+
+        internal void SetOption(int index, bool value) {
+            switch (index) {
+                case 0: ZoomOrbit = value; break;
+                case 1: Unbounded = value; break;
+                case 2:
+                    FirstPerson = value;
+                    if (!value && _firstPersonNow) {
+                        _firstPersonNow = false;
+                        _freeLook = false;
+                        _distance = Math.Max(2f, _lastDistance);
+                    }
+                    break;
+            }
+        }
+
+        internal float GetParameter(int index) => index == 0 ? Sensitivity :
+            index == 1 ? PanSpeed : index == 2 ? ScrollStep : EyeHeight;
+
+        internal void ChangeParameter(int index, int direction) {
+            float delta = direction < 0 ? -1f : 1f;
+            switch (index) {
+                case 0: Sensitivity = Math.Max(.25f, Math.Min(8f, Sensitivity + delta * .25f)); break;
+                case 1: PanSpeed = Math.Max(.25f, Math.Min(12f, PanSpeed + delta * .25f)); break;
+                case 2: ScrollStep = Math.Max(1f, Math.Min(40f, ScrollStep + delta * 1f)); break;
+                case 3: EyeHeight = Math.Max(.5f, Math.Min(10f, EyeHeight + delta * .25f)); break;
+            }
+        }
+
+        // A click on the panel should focus immediately; otherwise acquiring
+        // the camera in the next Tick would overwrite the requested target.
+        internal void PanelAction(int index) {
+            if (!Enabled || !InBattle || FightOverlayVisible()) return;
+            try {
+                UnityEngine.Camera camera = CameraService.GetMainCamera();
+                if (camera == null || !CameraService.IsCameraAlive(camera)) return;
+                if (_owned != null && !ReferenceEquals(camera, _owned)) Release();
+                if (!_active && !Acquire(camera)) return;
+                switch (index) {
+                    case 0:
+                        if (!FirstPerson) return;
+                        _firstPersonNow = !_firstPersonNow;
+                        if (_firstPersonNow) { _lastDistance = _distance; _distance = 1f; }
+                        else { _freeLook = false; _distance = Math.Max(2f, _lastDistance); }
+                        break;
+                    case 1: FocusSelf(); break;
+                    case 2: FocusNextMonster(); break;
+                    default: return;
+                }
+                if (_firstPersonNow) FollowFirstPerson();
+                ApplyPose(camera);
+            } catch (Exception ex) {
+                SdkLog.Warn("BattleCamera", "控制面板操作失败：" + ex.Message);
+                Release();
+            }
+        }
+
+        internal void Tick(bool pointerOverPanel = false) {
             if (!Enabled || !GameLogicManager.hasInstance ||
                 !UIManager.hasInstance || !BattleSceneActive()) {
                 Release();
@@ -69,9 +129,9 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 bool toggleLook = _freeLookKey.Pressed();
                 bool focusSelf = _focusSelfKey.Pressed();
                 bool focusMonster = _focusMonsterKey.Pressed();
-                float scroll = InputService.GetMouseScroll();
-                bool rotate = ZoomOrbit && InputService.IsMouseButtonHeld(1);
-                bool pan = Unbounded && !_firstPersonNow && InputService.IsMouseButtonHeld(0);
+                float scroll = pointerOverPanel ? 0f : InputService.GetMouseScroll();
+                bool rotate = !pointerOverPanel && ZoomOrbit && InputService.IsMouseButtonHeld(1);
+                bool pan = !pointerOverPanel && Unbounded && !_firstPersonNow && InputService.IsMouseButtonHeld(0);
                 if (!toggleFirst && !toggleLook && !focusSelf && !focusMonster &&
                     !rotate && !pan && Math.Abs(scroll) < .001f && !_active) return;
                 if (!_active && !Acquire(camera)) return;

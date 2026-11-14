@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>BattleCamera</AssemblyName>
     <RootNamespace>BattleCamera</RootNamespace>
-    <Version>0.2.0</Version>
+    <Version>0.2.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="UnityEngine.CoreModule">
