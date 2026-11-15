@@ -118,17 +118,20 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
 
         private void FollowNativeTarget() {
             Character? character = _nativeFollowCharacter;
-            if (character == null || !SafeTransformAccess.TryCharacterTransform(character, out Transform transform) ||
+            UnitLand? land = character?.standLand;
+            if (land == null || !SafeTransformAccess.TryTransform(land, out Transform transform) ||
                 !SafeTransformAccess.TryPosition(transform, out Vector3 position)) {
                 _nativeFollowCharacter = null;
                 if (_hasNativeFocusTarget) EaseToNativeFocus(_lastNativeFocusTarget);
                 return;
             }
+            // CameraManager.MoveCameraToPlayer calls ControlFreeCamera with
+            // character.standLand.transform.position. Match that map-plane
+            // target, not the animated actor's transform or a +3m eye offset.
+            // The zoom changes only the lens; preserving pivot.y also keeps
+            // the original Cinemachine board framing at every zoom level.
             _hasNativeFocusTarget = false;
-            Vector3 target = position + new Vector3(0f, 3f, 0f);
-            float dt = Math.Max(0.001f, Time.unscaledDeltaTime);
-            float blend = 1f - (float)Math.Exp(-NativeFocusEaseSpeed * dt);
-            _pivot = Vector3.Lerp(_pivot, target, blend);
+            EaseToNativeFocus(position);
         }
 
         private void EaseToNativeFocus(Vector3 position) {

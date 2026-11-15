@@ -11,13 +11,13 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
     /// Only the objects owned by this panel are changed or disposed.
     /// </summary>
     internal sealed class BattleCameraPanel : IDisposable {
-        private const float Width = 428f;
-        private const float PanelScale = 1.10f;
-        private const float HeaderWidth = 220f;
-        private const float HeaderHeight = 46f;
-        private const float BodyHeight = 500f;
-        private const float SwitchWidth = 112f;
-        private const float SwitchHeight = 35f;
+        private const float Width = 468f;
+        private const float PanelScale = 1.18f;
+        private const float HeaderWidth = 260f;
+        private const float HeaderHeight = 54f;
+        private const float BodyHeight = 548f;
+        private const float SwitchWidth = 126f;
+        private const float SwitchHeight = 39f;
 
         private static readonly Color Border = new Color(.98f, .79f, .42f, 1f);
         private static readonly Color HeaderFill = new Color(.02f, .025f, .035f, .74f);
@@ -75,7 +75,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _container.SetSize(width, height);
             // Scale the whole native overlay (labels, borders and controls)
             // together. Its right edge stays just LEFT of ExpressionWindow,
-            // not as far towards screen center as the previous 70% anchor.
+            // with a modest gap before ExpressionWindow.
             float scale = Math.Min(PanelScale,
                 Math.Min((_owner.width - 18f) / Width,
                     (_owner.height - 26f) / (BodyHeight + HeaderHeight)));
@@ -83,7 +83,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _container.SetScale(scale, scale);
             float visibleWidth = width * scale;
             float visibleHeight = height * scale;
-            float rightLimit = _owner.width * .83f;
+            float rightLimit = _owner.width * .875f;
             float x = Math.Max(6f, Math.Min(_owner.width - visibleWidth - 8f,
                 rightLimit - visibleWidth));
             _container.SetXY(x,
@@ -120,7 +120,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 var header = new GComponent { name = "BattleCamera.Header", touchable = true, opaque = true };
                 header.SetSize(HeaderWidth, HeaderHeight);
                 AddRect(header, HeaderWidth, HeaderHeight, 3, HeaderFill);
-                _heading = AddText(header, "战斗相机  ▾", 21, 0, 0, HeaderWidth, HeaderHeight,
+                _heading = AddText(header, "战斗相机  ▾", 25, 0, 0, HeaderWidth, HeaderHeight,
                     PrimaryText, center: true, bold: true);
                 header.onClick.Set((EventCallback0)(() => _expanded = !_expanded));
                 panel.AddChild(header);
@@ -134,8 +134,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
 
                 for (int i = 0; i < Toggles.Length; i++) {
                     int index = i;
-                    float y = 16f + i * 52f;
-                    AddText(body, Toggles[i], 19, 17f, y, 280f, 38f, PrimaryText);
+                    float y = 18f + i * 56f;
+                    AddText(body, Toggles[i], 21, 20f, y, 305f, 42f, PrimaryText);
                     var toggle = MakeButton(body, "BattleCamera.Switch." + i, "已关闭",
                         Width - SwitchWidth - 17f, y, SwitchWidth, SwitchHeight,
                         () => {
@@ -147,25 +147,25 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _switchCaptions[i] = (GTextField)toggle.GetChildAt(1);
                 }
 
-                AddText(body, "镜头参数（仅本局生效）", 19, 16f, 180f, 360f, 30f,
+                AddText(body, "镜头参数（仅本局生效）", 22, 18f, 198f, 405f, 35f,
                     SecondaryText, bold: true);
                 for (int i = 0; i < Adjustments.Length; i++) {
                     int index = i;
-                    float y = 220f + i * 43f;
-                    AddText(body, Adjustments[i], 18, 17f, y, 175f, 34f, PrimaryText);
-                    MakeButton(body, "BattleCamera.Minus." + i, "−", 194f, y, 38f, 34f,
+                    float y = 241f + i * 47f;
+                    AddText(body, Adjustments[i], 21, 20f, y, 186f, 38f, PrimaryText);
+                    MakeButton(body, "BattleCamera.Minus." + i, "−", 219f, y, 43f, 38f,
                         () => OnAdjust?.Invoke(index, -1), ButtonFill);
-                    _values[i] = AddText(body, "—", 18, 238f, y, 90f, 34f,
+                    _values[i] = AddText(body, "—", 21, 272f, y, 87f, 38f,
                         PrimaryText, center: true);
-                    MakeButton(body, "BattleCamera.Plus." + i, "+", 335f, y, 38f, 34f,
+                    MakeButton(body, "BattleCamera.Plus." + i, "+", 385f, y, 43f, 38f,
                         () => OnAdjust?.Invoke(index, 1), ButtonFill);
                 }
                 MakeButton(body, "BattleCamera.FirstPerson", "切换第一人称",
-                    17f, 393f, Width - 34f, 34f, () => OnAction?.Invoke(0), ButtonFill);
+                    20f, 440f, Width - 40f, 39f, () => OnAction?.Invoke(0), ButtonFill);
                 MakeButton(body, "BattleCamera.Reset", "恢复原版视角",
-                    17f, 435f, Width - 34f, 34f, () => OnReset?.Invoke(), ButtonFill);
-                AddText(body, "F6：第一人称模式下切换自由环顾", 15,
-                    17f, 473f, Width - 34f, 22f, SecondaryText, center: true);
+                    20f, 486f, Width - 40f, 39f, () => OnReset?.Invoke(), ButtonFill);
+                AddText(body, "F6：第一人称模式下切换自由环顾", 17,
+                    20f, 525f, Width - 40f, 21f, SecondaryText, center: true);
                 body.visible = false;
                 return true;
             } catch (Exception ex) {
@@ -212,7 +212,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             var button = new GComponent { name = name, touchable = true, opaque = true };
             button.SetSize(width, height);
             AddRect(button, width, height, 2, fill);
-            AddText(button, caption, 18, 4f, 0f, width - 8f, height,
+            AddText(button, caption, 21, 4f, 0f, width - 8f, height,
                 PrimaryText, center: true, bold: true);
             button.SetXY(x, y);
             button.onClick.Set((EventCallback0)(() => onClick()));
