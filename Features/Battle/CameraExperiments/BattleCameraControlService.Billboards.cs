@@ -11,7 +11,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private const int MaxBillboards = 80;
 
         private void UpdateCharacterBillboards() {
-            Camera? camera = CesiumLoader.SDK.Cameras.CameraService.GetMainCamera();
+            Camera? camera = _owned;
             if (!_active || !GameLogicManager.hasInstance ||
                 !SafeTransformAccess.TryCameraTransform(camera, out Transform cameraTransform) ||
                 !SafeTransformAccess.TryRotation(cameraTransform, out Quaternion viewRotation)) return;

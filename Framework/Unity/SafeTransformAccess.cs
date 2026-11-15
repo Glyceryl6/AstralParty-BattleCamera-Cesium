@@ -34,6 +34,9 @@ namespace BattleCamera.Framework.Unity {
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void RawSetRotation(Transform value, Quaternion rotation) => value.rotation = rotation;
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RawSetPosition(Transform value, Vector3 position) => value.position = position;
+
         internal static bool TryTransform(Component component, out Transform? result) {
             result = null;
             try { result = component == null ? null : RawTransform(component); return result != null; }
@@ -62,6 +65,11 @@ namespace BattleCamera.Framework.Unity {
             result = null;
             try { if (transform == null || RawChildCount(transform) <= 0) return false;
                 result = RawChild(transform, 0); return result != null; }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool TrySetPosition(Transform transform, Vector3 position) {
+            try { if (transform == null) return false; RawSetPosition(transform, position); return true; }
             catch (Exception) { return false; }
         }
 

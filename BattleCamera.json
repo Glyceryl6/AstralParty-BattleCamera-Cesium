@@ -1,7 +1,7 @@
 {
   "id": "BattleCamera",
   "name": "战斗相机",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "author": "Community contributors",
   "description": "战斗相机：独立控制面板、镜头选项与原版快捷键设置",
   "permissions": 1,

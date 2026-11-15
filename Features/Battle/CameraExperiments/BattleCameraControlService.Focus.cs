@@ -157,8 +157,14 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             if (self?.CharacterInst == null) return;
             if (!SafeTransformAccess.TryCharacterTransform(self.CharacterInst, out Transform transform) ||
                 !SafeTransformAccess.TryPosition(transform, out Vector3 location)) return;
+            if (!_firstPersonLookInitialized &&
+                SafeTransformAccess.TryRotation(transform, out Quaternion facing)) {
+                Vector3 forward = facing * Vector3.forward;
+                _lookYaw = Mathf.Atan2(forward.x, forward.z) * Mathf.Rad2Deg;
+                _lookPitch = 0f;
+                _firstPersonLookInitialized = true;
+            }
             _pivot = location + new Vector3(0f, EyeHeight, 0f);
-            _distance = 0f;
         }
     }
 }
