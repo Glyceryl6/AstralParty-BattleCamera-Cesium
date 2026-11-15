@@ -1,42 +1,50 @@
 using System;
 using CesiumLoader.SDK.Logging;
 using FairyGUI;
-using UI;
 using UnityEngine;
 
 namespace BattleCamera.Features.Battle.CameraExperiments {
     /// <summary>
-    /// Runtime-only camera controls. This is not a configuration page: only
-    /// shortcut assignments are persisted through NativeHotkeyRegistry.
-    /// The panel uses the game's own Setting widgets and disappears outside
-    /// the battle board or when a regular window is open.
+    /// Independent battle overlay. Never create, resize, register or dispose an
+    /// instance of a Setting package widget: those are shared with the game's
+    /// settings screen and are not suitable as free-standing action buttons.
+    /// Only the objects owned by this panel are changed or disposed.
     /// </summary>
     internal sealed class BattleCameraPanel : IDisposable {
-        private const float Width = 350f;
-        private const float HeaderWidth = 182f;
-        private const float HeaderHeight = 43f;
-        private const float BodyHeight = 412f;
+        private const float Width = 428f;
+        private const float HeaderWidth = 220f;
+        private const float HeaderHeight = 46f;
+        private const float BodyHeight = 500f;
+        private const float SwitchWidth = 112f;
+        private const float SwitchHeight = 35f;
+
+        private static readonly Color Border = new Color(.98f, .79f, .42f, 1f);
+        private static readonly Color HeaderFill = new Color(.09f, .13f, .21f, .22f);
+        private static readonly Color BodyFill = new Color(.055f, .08f, .14f, .86f);
+        private static readonly Color ButtonFill = new Color(.14f, .20f, .30f, .89f);
+        private static readonly Color EnabledFill = new Color(.18f, .34f, .25f, .94f);
+        private static readonly Color DisabledFill = new Color(.23f, .18f, .21f, .91f);
+        private static readonly Color PrimaryText = new Color(1f, .93f, .78f, 1f);
+        private static readonly Color SecondaryText = new Color(.93f, .86f, .69f, 1f);
+
         private static readonly string[] Toggles = {
             "滚轮缩放 / 右键旋转", "自由移动镜头", "第一人称跟随"
         };
         private static readonly string[] Adjustments = {
             "视角灵敏度", "平移速度", "滚轮速度", "第一人称高度"
         };
-        private static readonly string[] Actions = { "切换第一人称" };
 
-        private readonly UISetting_Com_Toggle[] _toggles = new UISetting_Com_Toggle[3];
+        private readonly GGraph[] _switchFrames = new GGraph[3];
+        private readonly GTextField[] _switchCaptions = new GTextField[3];
         private readonly GTextField[] _values = new GTextField[4];
+        private readonly bool[] _switchStates = new bool[3];
         private GComponent? _container;
         private GComponent? _details;
-        private UISetting_Item_Title? _header;
-        private GTextField? _resetText;
+        private GTextField? _heading;
         private GRoot? _owner;
         private bool _expanded;
         private DateTime _retryAt;
-        private DateTime _loadRetryAt;
-        private bool _loading;
-        private bool _registered;
-        private bool _warned;
+        private DateTime _nextWarningAt;
 
         internal Action<int, bool>? OnSwitch;
         internal Func<int, bool>? ReadSwitch;
@@ -58,7 +66,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             if (!visible) { Clear(); return; }
             if (_container == null || _container.isDisposed || _owner != GRoot.inst || !_container.onStage) {
                 Clear();
-                if (DateTime.UtcNow < _retryAt || !EnsureSettingPackage() || !TryBuild()) return;
+                if (DateTime.UtcNow < _retryAt || !TryBuild()) return;
             }
             if (_container == null || _owner == null) return;
             float width = _expanded ? Width : HeaderWidth;
@@ -66,151 +74,135 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _container.SetSize(width, height);
             _container.SetXY(Math.Max(6f, _owner.width - width - 18f),
                 Math.Max(8f, Math.Min(_owner.height * .10f, _owner.height - height - 8f)));
-            if (_header != null) {
-                _header.SetXY(width - HeaderWidth, 0f);
-                _header.title = _expanded ? "战斗相机  ▴" : "战斗相机  ▾";
+            if (_heading != null) {
+                _heading.text = _expanded ? "战斗相机  ▴" : "战斗相机  ▾";
             }
+            // Keep the clickable header and its border aligned when collapsed.
+            if (_container.GetChildAt(0) is GComponent header)
+                header.SetXY(width - HeaderWidth, 0f);
             if (_details != null) _details.visible = _expanded;
             if (!_expanded) return;
-            for (int i = 0; i < _toggles.Length; i++) {
-                if (_toggles[i] != null && ReadSwitch != null)
-                    _toggles[i].selected = ReadSwitch(i);
+            for (int i = 0; i < _switchFrames.Length; i++) {
+                bool enabled = ReadSwitch?.Invoke(i) ?? _switchStates[i];
+                _switchStates[i] = enabled;
+                _switchCaptions[i].text = enabled ? "已开启" : "已关闭";
+                _switchFrames[i].DrawRect(SwitchWidth, SwitchHeight, 2, Border,
+                    enabled ? EnabledFill : DisabledFill);
             }
             for (int i = 0; i < _values.Length; i++) {
-                if (_values[i] != null && ReadValue != null)
-                    _values[i].text = ReadValue(i).ToString("0.00");
+                if (ReadValue != null) _values[i].text = ReadValue(i).ToString("0.00");
             }
-        }
-
-        private bool EnsureSettingPackage() {
-            if (UIPackage.GetByName("Setting") != null) return true;
-            if (_loading || DateTime.UtcNow < _loadRetryAt) return false;
-            _loading = true;
-            try {
-                var awaiter = UIPackage.AddPackageAsync("Setting", "").GetAwaiter();
-                if (awaiter.IsCompleted) FinishLoad(() => awaiter.GetResult());
-                else awaiter.OnCompleted(() => FinishLoad(() => awaiter.GetResult()));
-            } catch (Exception ex) { FinishLoadError(ex); }
-            return false;
-        }
-
-        private void FinishLoad(Action finish) {
-            try { finish(); _loading = false; }
-            catch (Exception ex) { FinishLoadError(ex); }
-        }
-
-        private void FinishLoadError(Exception ex) {
-            _loading = false;
-            _loadRetryAt = DateTime.UtcNow.AddSeconds(8);
-            if (_warned) return;
-            _warned = true;
-            SdkLog.Warn("BattleCamera", "控制面板资源尚未加载：" + ex.Message);
         }
 
         private bool TryBuild() {
             try {
-                if (!_registered) {
-                    UIObjectFactory.SetPackageItemExtension(UISetting_Item_Title.URL, typeof(UISetting_Item_Title));
-                    UIObjectFactory.SetPackageItemExtension(UISetting_Item_Bg.URL, typeof(UISetting_Item_Bg));
-                    UIObjectFactory.SetPackageItemExtension(UISetting_Com_Toggle.URL, typeof(UISetting_Com_Toggle));
-                    UIObjectFactory.SetPackageItemExtension(UISetting_Com_ButtonBind.URL, typeof(UISetting_Com_ButtonBind));
-                    _registered = true;
-                }
                 _owner = GRoot.inst;
-                var container = new GComponent { name = "BattleCamera.ControlPanel", touchable = true };
-                container.SetSize(HeaderWidth, HeaderHeight);
-                _owner.AddChild(container);
-                _container = container;
+                var panel = new GComponent { name = "BattleCamera.ControlPanel", touchable = true };
+                panel.SetSize(HeaderWidth, HeaderHeight);
+                _owner.AddChild(panel);
+                _container = panel;
 
-                UISetting_Item_Title heading = UISetting_Item_Title.CreateInstance();
-                heading.SetSize(HeaderWidth, HeaderHeight - 2f);
-                heading.title = "战斗相机  ▾";
-                heading.onClick.Set((EventCallback0)(() => { _expanded = !_expanded; }));
-                container.AddChild(heading);
-                _header = heading;
+                var header = new GComponent { name = "BattleCamera.Header", touchable = true, opaque = true };
+                header.SetSize(HeaderWidth, HeaderHeight);
+                AddRect(header, HeaderWidth, HeaderHeight, 3, HeaderFill);
+                _heading = AddText(header, "战斗相机  ▾", 21, 0, 0, HeaderWidth, HeaderHeight,
+                    PrimaryText, center: true, bold: true);
+                header.onClick.Set((EventCallback0)(() => _expanded = !_expanded));
+                panel.AddChild(header);
 
-                var body = new GComponent { name = "BattleCamera.Controls", touchable = true };
+                var body = new GComponent { name = "BattleCamera.Controls", touchable = true, opaque = true };
                 body.SetSize(Width, BodyHeight);
                 body.SetXY(0f, HeaderHeight);
-                container.AddChild(body);
+                AddRect(body, Width, BodyHeight, 2, BodyFill);
+                panel.AddChild(body);
                 _details = body;
-                UISetting_Item_Bg background = UISetting_Item_Bg.CreateInstance();
-                background.SetSize(Width, BodyHeight);
-                body.AddChild(background);
-                body.SetChildIndex(background, 0);
+
                 for (int i = 0; i < Toggles.Length; i++) {
                     int index = i;
-                    AddLabel(body, Toggles[i], 16, 14f, 8f + i * 43f, 246f, 34f);
-                    UISetting_Com_Toggle toggle = UISetting_Com_Toggle.CreateInstance();
-                    toggle.SetXY(Width - toggle.width - 16f, 10f + i * 43f);
-                    toggle.onClick.Set((EventCallback0)(() => {
-                        bool next = !(ReadSwitch?.Invoke(index) ?? toggle.selected);
-                        OnSwitch?.Invoke(index, next);
-                        toggle.selected = next;
-                    }));
-                    body.AddChild(toggle);
-                    _toggles[i] = toggle;
+                    float y = 16f + i * 52f;
+                    AddText(body, Toggles[i], 19, 17f, y, 280f, 38f, PrimaryText);
+                    var toggle = MakeButton(body, "BattleCamera.Switch." + i, "已关闭",
+                        Width - SwitchWidth - 17f, y, SwitchWidth, SwitchHeight,
+                        () => {
+                            bool current = ReadSwitch?.Invoke(index) ?? _switchStates[index];
+                            OnSwitch?.Invoke(index, !current);
+                            _switchStates[index] = !current;
+                        }, DisabledFill);
+                    _switchFrames[i] = (GGraph)toggle.GetChildAt(0);
+                    _switchCaptions[i] = (GTextField)toggle.GetChildAt(1);
                 }
-                AddLabel(body, "镜头参数（本局即时生效）", 15, 14f, 137f, 300f, 26f);
+
+                AddText(body, "镜头参数（仅本局生效）", 19, 16f, 180f, 360f, 30f,
+                    SecondaryText, bold: true);
                 for (int i = 0; i < Adjustments.Length; i++) {
                     int index = i;
-                    float y = 166f + 37f * i;
-                    AddLabel(body, Adjustments[i], 15, 14f, y, 126f, 30f);
-                    AddClickControl(body, "−", 143f, y, 36f, 30f, () => OnAdjust?.Invoke(index, -1));
-                    _values[i] = AddLabel(body, "", 15, 183f, y, 69f, 30f);
-                    _values[i].align = AlignType.Center;
-                    AddClickControl(body, "+", 257f, y, 36f, 30f, () => OnAdjust?.Invoke(index, 1));
+                    float y = 220f + i * 43f;
+                    AddText(body, Adjustments[i], 18, 17f, y, 175f, 34f, PrimaryText);
+                    MakeButton(body, "BattleCamera.Minus." + i, "−", 194f, y, 38f, 34f,
+                        () => OnAdjust?.Invoke(index, -1), ButtonFill);
+                    _values[i] = AddText(body, "—", 18, 238f, y, 90f, 34f,
+                        PrimaryText, center: true);
+                    MakeButton(body, "BattleCamera.Plus." + i, "+", 335f, y, 38f, 34f,
+                        () => OnAdjust?.Invoke(index, 1), ButtonFill);
                 }
-                for (int i = 0; i < Actions.Length; i++) {
-                    int index = i;
-                    AddClickControl(body, Actions[i], 12f, 318f + 34f * i, Width - 24f, 30f,
-                        () => OnAction?.Invoke(index));
-                }
-                AddClickControl(body, "恢复原版视角", 12f, 352f, Width - 24f, 30f,
-                    () => OnReset?.Invoke());
-                var reset = AddLabel(body, "F6 仅在第一人称模式下切换自由环顾", 13, 12f, 386f,
-                    Width - 24f, 22f);
-                reset.touchable = false;
-                _resetText = reset;
+                MakeButton(body, "BattleCamera.FirstPerson", "切换第一人称",
+                    17f, 393f, Width - 34f, 34f, () => OnAction?.Invoke(0), ButtonFill);
+                MakeButton(body, "BattleCamera.Reset", "恢复原版视角",
+                    17f, 435f, Width - 34f, 34f, () => OnReset?.Invoke(), ButtonFill);
+                AddText(body, "F6：第一人称模式下切换自由环顾", 15,
+                    17f, 473f, Width - 34f, 22f, SecondaryText, center: true);
                 body.visible = false;
                 return true;
             } catch (Exception ex) {
                 Clear();
                 _retryAt = DateTime.UtcNow.AddSeconds(5);
-                if (!_warned) { _warned = true; SdkLog.Warn("BattleCamera", "控制面板创建失败：" + ex.Message); }
+                if (DateTime.UtcNow >= _nextWarningAt) {
+                    _nextWarningAt = DateTime.UtcNow.AddSeconds(15);
+                    SdkLog.Warn("BattleCamera", "控制面板创建失败：" + ex.Message);
+                }
                 return false;
             }
         }
 
-        private static GTextField AddLabel(GComponent parent, string value, int size,
-            float x, float y, float width, float height) {
-            var label = new GTextField {
-                text = value, autoSize = AutoSizeType.None, singleLine = true,
-                verticalAlign = VertAlignType.Middle,
-                color = Color.white, touchable = false
-            };
-            TextFormat fmt = label.textFormat;
-            fmt.size = size;
-            label.textFormat = fmt;
-            label.SetXY(x, y);
-            label.SetSize(width, height);
-            parent.AddChild(label);
-            return label;
+        private static GGraph AddRect(GComponent parent, float width, float height,
+            int line, Color fill) {
+            var frame = new GGraph { touchable = false };
+            frame.SetSize(width, height);
+            frame.DrawRect(width, height, line, Border, fill);
+            parent.AddChild(frame);
+            return frame;
         }
 
-        private static void AddClickControl(GComponent parent, string text, float x, float y,
-            float width, float height, Action action) {
-            UISetting_Com_ButtonBind button = UISetting_Com_ButtonBind.CreateInstance();
-            button.SetXY(x, y);
+        private static GTextField AddText(GComponent parent, string text, int size,
+            float x, float y, float width, float height, Color color,
+            bool center = false, bool bold = false) {
+            var field = new GTextField {
+                text = text, touchable = false, autoSize = AutoSizeType.None,
+                singleLine = true, color = color,
+                align = center ? AlignType.Center : AlignType.Left,
+                verticalAlign = VertAlignType.Middle
+            };
+            TextFormat format = field.textFormat;
+            format.size = size;
+            format.bold = bold;
+            field.textFormat = format;
+            field.SetSize(width, height);
+            field.SetXY(x, y);
+            parent.AddChild(field);
+            return field;
+        }
+
+        private static GComponent MakeButton(GComponent parent, string name, string caption,
+            float x, float y, float width, float height, Action onClick, Color fill) {
+            var button = new GComponent { name = name, touchable = true, opaque = true };
             button.SetSize(width, height);
-            button.title.text = text;
-            button.title.autoSize = AutoSizeType.None;
-            button.title.align = AlignType.Center;
-            button.title.verticalAlign = VertAlignType.Middle;
-            button.title.SetXY(0f, 0f);
-            button.title.SetSize(width, height);
-            button.onClick.Set((EventCallback0)(() => action()));
+            AddRect(button, width, height, 2, fill);
+            AddText(button, caption, 18, 4f, 0f, width - 8f, height,
+                PrimaryText, center: true, bold: true);
+            button.SetXY(x, y);
+            button.onClick.Set((EventCallback0)(() => onClick()));
             parent.AddChild(button);
+            return button;
         }
 
         internal void Clear() {
@@ -221,10 +213,10 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _container = null;
             _owner = null;
             _details = null;
-            _header = null;
-            _resetText = null;
+            _heading = null;
             _expanded = false;
-            Array.Clear(_toggles, 0, _toggles.Length);
+            Array.Clear(_switchFrames, 0, _switchFrames.Length);
+            Array.Clear(_switchCaptions, 0, _switchCaptions.Length);
             Array.Clear(_values, 0, _values.Length);
         }
         public void Dispose() => Clear();

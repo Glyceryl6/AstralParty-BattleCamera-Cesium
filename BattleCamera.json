@@ -1,9 +1,9 @@
 {
   "id": "BattleCamera",
   "name": "战斗相机",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": "Community contributors",
-  "description": "常驻战斗相机，游戏内操作面板与原版按键设置",
+  "description": "战斗相机：独立控制面板、镜头选项与原版快捷键设置",
   "permissions": 1,
   "sdkVersion": "2.8.6",
   "dependencies": []
