@@ -46,7 +46,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         // view when the same scene resumes, rather than reinitializing zoom.
         private struct SavedBoardView {
             internal BattleSceneController Scene;
-            internal Vector3 Pivot;
+            internal Vector3 Pivot, OriginalOrbitOffset;
             internal Quaternion OriginalRotation;
             internal Vector3 OriginalPosition;
             internal float BaseDistance, ZoomFactor, MapYaw, MapPitch, LookYaw, LookPitch;
@@ -56,6 +56,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private bool _freeLook;
         private bool _firstPersonNow;
         private Vector3 _pivot;
+        private Vector3 _originalOrbitOffset;
+        private bool _panning, _rotating;
         private HotkeyChord _freeLookKey;
         private DateTime _warnAt = DateTime.MinValue;
 
@@ -122,7 +124,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         }
 
         internal void PanelAction(int index) {
-            if (index != 0 || !FirstPerson || !InBattle || FightOverlayVisible()) return;
+            if (index != 0 || !FirstPerson || !InBattle || FightCombatActive()) return;
             try {
                 BattleSceneController scene = BattleSceneController.inst;
                 Camera camera = scene.mainCamera;
@@ -149,14 +151,17 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 Release();
                 return;
             }
-            if (FightOverlayVisible()) {
+            if (FightCombatActive()) {
                 SuspendForFight();
                 return;
             }
             _fightVisibleSince = -1f;
             // A popup may temporarily capture mouse input, but it must not
             // destroy the current map orbit and cause a jump when dismissed.
-            if (UiService.IsAnyWindowOpen()) return;
+            if (UiService.IsAnyWindowOpen() && !FightOverlayVisible()) {
+                _panning = _rotating = false;
+                return;
+            }
             try {
                 BattleSceneController scene = BattleSceneController.inst;
                 Camera camera = scene.mainCamera;
@@ -168,35 +173,39 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 if (_ownedBrain != null && _ownedBrain.enabled) _ownedBrain.enabled = false;
                 if (GameSettings.MouseControl) GameSettings.MouseControl = false;
 
+                // The FairyGUI hit target changes when a gesture crosses a
+                // character portrait or another image. Decide whether a drag
+                // starts only on MouseDown; continue until MouseUp regardless
+                // of the hovered object. Never steal a gesture that starts on UI.
                 bool inputAllowed = !pointerOverPanel && !Stage.isTouchOnUI;
                 bool toggleLook = _firstPersonNow && _freeLookKey.Pressed();
                 if (toggleLook) _freeLook = !_freeLook;
-                Character? portraitTarget = null;
-                bool pointerOverPortrait = Input.GetMouseButton(0) &&
-                    TryGetPortraitAtPointer(out portraitTarget);
-                bool leftPressed = inputAllowed && !pointerOverPortrait &&
-                    InputService.IsMouseButtonHeld(0);
-                if (Input.GetMouseButtonDown(0) && leftPressed && !_firstPersonNow) {
-                    CancelNativeFollow();
-                    _nativeFocusSuppressed = true;
-                    UpdateNativeFocusBaseline();
-                } else if (Input.GetMouseButtonDown(0) && pointerOverPortrait &&
-                    portraitTarget != null && !MarkInputConsume.IsConsumed()) {
-                    _nativeFocusSuppressed = false;
-                    StartNativeFollow(portraitTarget);
+                if (!Input.GetMouseButton(0)) _panning = false;
+                if (!Input.GetMouseButton(1)) _rotating = false;
+                if (Input.GetMouseButtonDown(0)) {
+                    Character? portraitTarget;
+                    bool onPortrait = TryGetPortraitAtPointer(out portraitTarget);
+                    _panning = inputAllowed && !onPortrait && !_firstPersonNow &&
+                        (ZoomOrbit || Unbounded) && !MarkInputConsume.IsConsumed();
+                    if (_panning) {
+                        CancelNativeFollow();
+                        _nativeFocusSuppressed = true;
+                        UpdateNativeFocusBaseline();
+                    } else if (onPortrait && portraitTarget != null &&
+                        !MarkInputConsume.IsConsumed()) {
+                        _nativeFocusSuppressed = false;
+                        StartNativeFollow(portraitTarget);
+                    }
                 }
+                if (Input.GetMouseButtonDown(1))
+                    _rotating = inputAllowed && ZoomOrbit && !_firstPersonNow &&
+                        !MarkInputConsume.IsConsumed();
                 if (!_nativeFocusSuppressed) TrackNativeFocus();
-
-                bool rotate = inputAllowed && ZoomOrbit && !_firstPersonNow &&
-                    InputService.IsMouseButtonHeld(1);
-                bool pan = leftPressed && (ZoomOrbit || Unbounded) && !_firstPersonNow;
-                if (rotate) {
+                if (_rotating && Input.GetMouseButton(1)) {
                     _mapYaw += InputService.GetAxis("Mouse X") * Sensitivity;
                     _mapPitch = Clamp(_mapPitch - InputService.GetAxis("Mouse Y") * Sensitivity, -80f, 80f);
                 }
-                if (pan) {
-                    // Move in the camera's horizontal basis; never rotate the
-                    // map or the unit scene to emulate a camera pan.
+                if (_panning && Input.GetMouseButton(0)) {
                     Quaternion rotation = MapRotation();
                     Vector3 right = Vector3.ProjectOnPlane(rotation * Vector3.right, Vector3.up).normalized;
                     Vector3 up = Vector3.ProjectOnPlane(rotation * Vector3.up, Vector3.up).normalized;
@@ -204,6 +213,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _pivot -= (right * InputService.GetAxis("Mouse X") +
                         up * InputService.GetAxis("Mouse Y")) * speed;
                 }
+                bool leftPressed = Input.GetMouseButton(0) && (_panning ||
+                    (_firstPersonNow && inputAllowed));
                 float scroll = inputAllowed ? InputService.GetMouseScroll() : 0f;
                 if (Math.Abs(scroll) > .001f) {
                     if (_firstPersonNow) _firstPersonFov = Clamp(_firstPersonFov - scroll * ScrollStep,
@@ -244,9 +255,11 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private static float Clamp(float value, float minimum, float maximum) =>
             Math.Max(minimum, Math.Min(maximum, value));
 
-        private Quaternion MapRotation() =>
-            Quaternion.AngleAxis(_mapYaw, Vector3.up) * _originalRotation *
-            Quaternion.AngleAxis(_mapPitch, Vector3.right);
+        private Quaternion OrbitDelta() =>
+            Quaternion.AngleAxis(_mapYaw, Vector3.up) *
+            Quaternion.AngleAxis(_mapPitch, _originalRotation * Vector3.right);
+
+        private Quaternion MapRotation() => OrbitDelta() * _originalRotation;
 
         private static Behaviour? FindBrain(BattleSceneController scene, Camera camera) {
             try {
@@ -280,7 +293,13 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _baseDistance = distance;
             _originalPosition = eye;
             _originalRotation = rotation;
-            _pivot = eye + forward * distance;
+            // Match the legacy MOD: orbit around the actual authored map
+            // movement center, not the ground-ray intersection of the camera.
+            // Preserve the initial framing by retaining the original offset.
+            try { _pivot = scene.mapRangeManage != null
+                ? scene.mapRangeManage.moveCenter : eye + forward * distance; }
+            catch { _pivot = eye + forward * distance; }
+            _originalOrbitOffset = eye - _pivot;
             _mapYaw = _mapPitch = 0f;
             _originalOrthoSize = orthoSize;
             _originalFov = fov;
@@ -296,6 +315,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 _originalPosition = saved.OriginalPosition;
                 _originalRotation = saved.OriginalRotation;
                 _pivot = saved.Pivot;
+                _originalOrbitOffset = saved.OriginalOrbitOffset;
                 _baseDistance = saved.BaseDistance;
                 _zoomFactor = saved.ZoomFactor;
                 _mapYaw = saved.MapYaw;
@@ -330,6 +350,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _fightView = new SavedBoardView {
                         Scene = _ownedScene, OriginalPosition = _originalPosition,
                         OriginalRotation = _originalRotation, Pivot = _pivot,
+                        OriginalOrbitOffset = _originalOrbitOffset,
                         BaseDistance = _baseDistance, ZoomFactor = _zoomFactor,
                         MapYaw = _mapYaw, MapPitch = _mapPitch,
                         LookYaw = _lookYaw, LookPitch = _lookPitch,
@@ -351,7 +372,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             Quaternion rotation = _firstPersonNow
                 ? Quaternion.Euler(_lookPitch, _lookYaw, 0f) : MapRotation();
             Vector3 position = _firstPersonNow ? _pivot :
-                _pivot - rotation * Vector3.forward * _baseDistance;
+                _pivot + OrbitDelta() * _originalOrbitOffset;
             camera.orthographic = !_firstPersonNow && _originalOrthographic;
             if (_firstPersonNow) camera.fieldOfView = _firstPersonFov;
             else if (_originalOrthographic)
@@ -375,6 +396,19 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private static bool FightOverlayVisible() {
             FightWindow fight = UIManager.inst.Fight;
             return fight is { isShowing: true };
+        }
+
+        // FightWindow.step: 0=idle, 1=challenge/confirmation,
+        // 2=showtime, 3=cards, 4=dice, 5=choice, 6=result.
+        // The window opens BEFORE a fight starts. Handing Cinemachine back
+        // on window visibility alone resets the user's view prematurely.
+        private static bool FightCombatActive() {
+            try {
+                FightWindow fight = UIManager.inst.Fight;
+                return fight != null && fight.isShowing &&
+                    fight.contentPane is UIFightWindow pane &&
+                    pane.step != null && pane.step.selectedIndex >= 2;
+            } catch { return false; }
         }
 
         internal void Release(bool preserveFightView = false) {
@@ -416,6 +450,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _firstPersonNow = false;
             _freeLook = false;
             _firstPersonLookInitialized = false;
+            _panning = _rotating = false;
             ResetNativeFocusTracking();
             if (!preserveFightView) _fightView = null;
         }

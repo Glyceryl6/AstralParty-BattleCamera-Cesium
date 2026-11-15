@@ -72,7 +72,12 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             float width = _expanded ? Width : HeaderWidth;
             float height = _expanded ? BodyHeight + HeaderHeight : HeaderHeight;
             _container.SetSize(width, height);
-            _container.SetXY(Math.Max(6f, _owner.width - width - 18f),
+            // ExpressionWindow lives along the right-hand edge during battle.
+            // Keep both the collapsed tab and the expanded panel to its LEFT.
+            // Do not let opening the panel move the tab into that HUD column.
+            float rightLimit = _owner.width * .70f;
+            float x = Math.Max(6f, Math.Min(_owner.width - width - 8f, rightLimit - width));
+            _container.SetXY(x,
                 Math.Max(8f, Math.Min(_owner.height * .10f, _owner.height - height - 8f)));
             if (_heading != null) {
                 _heading.text = _expanded ? "战斗相机  ▴" : "战斗相机  ▾";
