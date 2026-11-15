@@ -63,13 +63,19 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             }
         }
 
-        internal void Tick(bool visible) {
+        internal void Tick(bool visible, bool expressionExpanded = false) {
             if (!visible) { Clear(); return; }
             if (_container == null || _container.isDisposed || _owner != GRoot.inst || !_container.onStage) {
                 Clear();
                 if (DateTime.UtcNow < _retryAt || !TryBuild()) return;
             }
             if (_container == null || _owner == null) return;
+            // This overlay must render above board portraits and hit-tested
+            // world-space decorations, but an open native chat/emoji list
+            // takes precedence over the camera controls.
+            _container.sortingOrder = 32760;
+            _container.visible = !expressionExpanded;
+            if (expressionExpanded) return;
             float width = _expanded ? Width : HeaderWidth;
             float height = _expanded ? BodyHeight + HeaderHeight : HeaderHeight;
             _container.SetSize(width, height);
@@ -114,6 +120,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 _owner = GRoot.inst;
                 var panel = new GComponent { name = "BattleCamera.ControlPanel", touchable = true };
                 panel.SetSize(HeaderWidth, HeaderHeight);
+                panel.sortingOrder = 32760;
                 _owner.AddChild(panel);
                 _container = panel;
 

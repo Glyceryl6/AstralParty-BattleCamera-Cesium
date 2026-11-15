@@ -5,6 +5,7 @@ using CesiumLoader.SDK.Mods;
 using CesiumLoader.SDK.UserInterface;
 using UI;
 using UnityEngine.SceneManagement;
+using System.Reflection;
 using BattleCameraControlService = BattleCamera.Features.Battle.CameraExperiments.BattleCameraControlService;
 
 namespace BattleCamera {
@@ -14,9 +15,12 @@ namespace BattleCamera {
         private BattleCameraControlService? _camera;
         private NativeHotkeyGroup? _hotkeys;
         private BattleCameraPanel? _panel;
+        // Use the existing chat widget without forcing UIManager to create one.
+        private static readonly FieldInfo? CachedExpression = typeof(UIManager).GetField(
+            "_cachedExpressionWindow", BindingFlags.Instance | BindingFlags.NonPublic);
 
         public override string Name => "BattleCamera";
-        public override string Version => "0.2.7";
+        public override string Version => "0.2.8";
         public override string Description => "战斗相机：常驻镜头控制、游戏内控制面板、原版快捷键设置";
 
         public override void OnLoad() => Log.Info("战斗相机已加载");
@@ -58,8 +62,23 @@ namespace BattleCamera {
             _hotkeys?.Tick();
             bool panelVisible = _camera?.InBattle == true && UIManager.hasInstance &&
                 !(UIManager.inst.Fight?.isShowing ?? false) && !UiService.IsAnyWindowOpen();
-            _panel?.Tick(panelVisible);
-            if (_hotkeys?.Capturing != true) _camera?.Tick(_panel?.ContainsPointer == true);
+            bool expressionExpanded = IsNativeExpressionListExpanded();
+            _panel?.Tick(panelVisible, expressionExpanded);
+            if (_hotkeys?.Capturing != true)
+                _camera?.Tick(expressionExpanded || _panel?.ContainsPointer == true);
+        }
+
+        private static bool IsNativeExpressionListExpanded() {
+            if (!UIManager.hasInstance || CachedExpression == null) return false;
+            try {
+                ExpressionWindow? window = CachedExpression.GetValue(UIManager.inst) as ExpressionWindow;
+                if (window == null || !window.isShowing ||
+                    !(window.contentPane is UIExpressionWindow ui)) return false;
+                return (ui.com_Interact_PC != null && ui.com_Interact_PC.visible &&
+                        ui.com_Interact_PC.style?.selectedIndex > 0) ||
+                       (ui.com_Interact_Mobile != null && ui.com_Interact_Mobile.visible &&
+                        ui.com_Interact_Mobile.style?.selectedIndex > 0);
+            } catch { return false; }
         }
 
         public override void OnSceneLoaded(Scene scene, LoadSceneMode mode) => ClearScene();
