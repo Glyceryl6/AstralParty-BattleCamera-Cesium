@@ -12,6 +12,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
     /// </summary>
     internal sealed class BattleCameraPanel : IDisposable {
         private const float Width = 428f;
+        private const float PanelScale = 1.10f;
         private const float HeaderWidth = 220f;
         private const float HeaderHeight = 46f;
         private const float BodyHeight = 500f;
@@ -19,7 +20,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private const float SwitchHeight = 35f;
 
         private static readonly Color Border = new Color(.98f, .79f, .42f, 1f);
-        private static readonly Color HeaderFill = new Color(.09f, .13f, .21f, .22f);
+        private static readonly Color HeaderFill = new Color(.02f, .025f, .035f, .74f);
         private static readonly Color BodyFill = new Color(.055f, .08f, .14f, .86f);
         private static readonly Color ButtonFill = new Color(.14f, .20f, .30f, .89f);
         private static readonly Color EnabledFill = new Color(.18f, .34f, .25f, .94f);
@@ -72,13 +73,22 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             float width = _expanded ? Width : HeaderWidth;
             float height = _expanded ? BodyHeight + HeaderHeight : HeaderHeight;
             _container.SetSize(width, height);
-            // ExpressionWindow lives along the right-hand edge during battle.
-            // Keep both the collapsed tab and the expanded panel to its LEFT.
-            // Do not let opening the panel move the tab into that HUD column.
-            float rightLimit = _owner.width * .70f;
-            float x = Math.Max(6f, Math.Min(_owner.width - width - 8f, rightLimit - width));
+            // Scale the whole native overlay (labels, borders and controls)
+            // together. Its right edge stays just LEFT of ExpressionWindow,
+            // not as far towards screen center as the previous 70% anchor.
+            float scale = Math.Min(PanelScale,
+                Math.Min((_owner.width - 18f) / Width,
+                    (_owner.height - 26f) / (BodyHeight + HeaderHeight)));
+            scale = Math.Max(.5f, scale);
+            _container.SetScale(scale, scale);
+            float visibleWidth = width * scale;
+            float visibleHeight = height * scale;
+            float rightLimit = _owner.width * .83f;
+            float x = Math.Max(6f, Math.Min(_owner.width - visibleWidth - 8f,
+                rightLimit - visibleWidth));
             _container.SetXY(x,
-                Math.Max(8f, Math.Min(_owner.height * .10f, _owner.height - height - 8f)));
+                Math.Max(8f, Math.Min(_owner.height * .10f,
+                    _owner.height - visibleHeight - 8f)));
             if (_heading != null) {
                 _heading.text = _expanded ? "战斗相机  ▴" : "战斗相机  ▾";
             }

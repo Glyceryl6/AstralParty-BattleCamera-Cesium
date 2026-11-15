@@ -16,7 +16,7 @@ namespace BattleCamera {
         private BattleCameraPanel? _panel;
 
         public override string Name => "BattleCamera";
-        public override string Version => "0.2.4";
+        public override string Version => "0.2.6";
         public override string Description => "战斗相机：常驻镜头控制、游戏内控制面板、原版快捷键设置";
 
         public override void OnLoad() => Log.Info("战斗相机已加载");
