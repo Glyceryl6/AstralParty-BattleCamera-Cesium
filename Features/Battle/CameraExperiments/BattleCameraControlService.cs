@@ -408,11 +408,10 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private static bool SettlementShowing() {
             try {
                 if (!UIManager.hasInstance) return false;
-                IBasePanel? panel = UIManager.inst.currentPanel;
-                if (panel == null || panel.config == null) return false;
-                UIPanelType type = panel.config.PanelType;
-                return type == UIPanelType.BattleSettlement ||
-                    type == UIPanelType.SinglePlayerSettlement;
+                // BattleSettlementPanel is the actual match-end screen.
+                // BattleSettlement and SinglePlayerSettlement are different
+                // internal concepts and must not hide the camera controls.
+                return UIManager.inst.currentPanel is BattleSettlementPanel;
             } catch { return false; }
         }
 
