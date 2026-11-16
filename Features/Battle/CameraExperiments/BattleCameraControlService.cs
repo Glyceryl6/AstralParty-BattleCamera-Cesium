@@ -58,6 +58,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private Vector3 _pivot;
         private Vector3 _originalOrbitOffset;
         private bool _panning, _rotating;
+        private Vector3 _lastPanPointer;
         private HotkeyChord _freeLookKey;
         private DateTime _warnAt = DateTime.MinValue;
 
@@ -70,7 +71,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         internal float ScrollStep { get; set; } = 8f;
         internal float PanSpeed { get; set; } = 2f;
         internal bool Active => _active;
-        internal bool InBattle => Enabled && GameLogicManager.hasInstance && BattleSceneActive();
+        internal bool InBattle => Enabled && GameLogicManager.hasInstance &&
+            BattleSceneActive() && !SettlementShowing();
 
         internal void Configure(string freeLook) => _freeLookKey = HotkeyChord.Parse(freeLook);
 
@@ -142,7 +144,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         }
 
         internal void Tick(bool pointerOverPanel = false) {
-            if (!Enabled || !GameLogicManager.hasInstance || !UIManager.hasInstance || !BattleSceneActive()) {
+            if (!Enabled || !GameLogicManager.hasInstance || !UIManager.hasInstance ||
+                !BattleSceneActive() || SettlementShowing()) {
                 _fightView = null;
                 Release();
                 return;
@@ -178,7 +181,10 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 // character portrait or another image. Decide whether a drag
                 // starts only on MouseDown; continue until MouseUp regardless
                 // of the hovered object. Never steal a gesture that starts on UI.
-                bool inputAllowed = !pointerOverPanel && !Stage.isTouchOnUI;
+                // Stage.isTouchOnUI also returns true for map character and
+                // monster textures. Only actual interactive HUD controls must
+                // block dragging; character sprites are part of the map.
+                bool inputAllowed = !pointerOverPanel && !PointerOverInteractiveControl();
                 bool toggleLook = _firstPersonNow && _freeLookKey.Pressed();
                 if (toggleLook) _freeLook = !_freeLook;
                 if (!Input.GetMouseButton(0)) _panning = false;
@@ -190,6 +196,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _panning = inputAllowed && !onPortrait && !_firstPersonNow &&
                         (ZoomOrbit || Unbounded) && !MarkInputConsume.IsConsumed();
                     if (_panning) {
+                        _lastPanPointer = Input.mousePosition;
                         CancelNativeFollow();
                         _nativeFocusSuppressed = true;
                         UpdateNativeFocusBaseline();
@@ -202,18 +209,23 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 if (Input.GetMouseButtonDown(1))
                     _rotating = inputAllowed && ZoomOrbit && !_firstPersonNow &&
                         !MarkInputConsume.IsConsumed();
-                if (!_nativeFocusSuppressed) TrackNativeFocus();
+                if (!TrackNativeKeyboardMovement() && !_nativeFocusSuppressed) TrackNativeFocus();
                 if (_rotating && Input.GetMouseButton(1)) {
                     _mapYaw += InputService.GetAxis("Mouse X") * Sensitivity;
                     _mapPitch = Clamp(_mapPitch - InputService.GetAxis("Mouse Y") * Sensitivity, -80f, 80f);
                 }
                 if (_panning && Input.GetMouseButton(0)) {
+                    // Use pixel displacement as in the old camera MOD, not
+                    // smoothed Unity Mouse X/Y axes. Do not slow panning down
+                    // when the user zooms in to inspect the map.
+                    Vector3 pointer = Input.mousePosition;
+                    Vector3 delta = pointer - _lastPanPointer;
+                    _lastPanPointer = pointer;
                     Quaternion rotation = MapRotation();
                     Vector3 right = Vector3.ProjectOnPlane(rotation * Vector3.right, Vector3.up).normalized;
                     Vector3 up = Vector3.ProjectOnPlane(rotation * Vector3.up, Vector3.up).normalized;
-                    float speed = PanSpeed * .08f * Clamp(_zoomFactor, .25f, 3.5f);
-                    _pivot -= (right * InputService.GetAxis("Mouse X") +
-                        up * InputService.GetAxis("Mouse Y")) * speed;
+                    float speed = .08f * (PanSpeed / 2f) * Math.Max(1f, _zoomFactor);
+                    _pivot -= (right * delta.x + up * delta.y) * speed;
                 }
                 bool leftPressed = Input.GetMouseButton(0) && (_panning ||
                     (_firstPersonNow && inputAllowed));
@@ -391,6 +403,31 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 !SafeTransformAccess.TrySetPosition(transform, position) ||
                 !SafeTransformAccess.TrySetRotation(transform, rotation))
                 throw new InvalidOperationException("战斗相机位置或旋转写入失败");
+        }
+
+        private static bool SettlementShowing() {
+            try {
+                if (!UIManager.hasInstance) return false;
+                IBasePanel? panel = UIManager.inst.currentPanel;
+                if (panel == null || panel.config == null) return false;
+                UIPanelType type = panel.config.PanelType;
+                return type == UIPanelType.BattleSettlement ||
+                    type == UIPanelType.SinglePlayerSettlement;
+            } catch { return false; }
+        }
+
+        private static bool PointerOverInteractiveControl() {
+            try {
+                GObject? target = GRoot.inst?.touchTarget;
+                for (int depth = 0; target != null && depth < 32; depth++, target = target.parent) {
+                    if (target is GButton || target is GList || target is GTextInput ||
+                        target is GComboBox) return true;
+                    // Images/Loaders are not themselves interactive controls.
+                    // In particular, a monster or hero sprite must not block
+                    // the start of a map drag.
+                }
+            } catch { /* Treat a disappearing UI node as non-interactive. */ }
+            return false;
         }
 
         private static bool BattleSceneActive() {

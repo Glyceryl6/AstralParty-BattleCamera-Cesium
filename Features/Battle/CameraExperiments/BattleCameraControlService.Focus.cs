@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using BattleCamera.Framework.Unity;
+using Core;
 using Core.Mark;
 using Core.Scene;
 using Core.Unit;
@@ -114,6 +115,29 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         /// fallback (including cases where the exact portrait hit target is
         /// hidden by a nested FairyGUI object), then follow the live actor.
         /// </summary>
+        private bool TrackNativeKeyboardMovement() {
+            if (_firstPersonNow || !GameSettings.KeyControl ||
+                !TryGetFreeCameraPosition(out Vector3 position)) return false;
+            float horizontal = GameSettings.GetAxis("Horizontal");
+            float vertical = GameSettings.GetAxis("Vertical");
+            if (Math.Abs(horizontal) < .001f && Math.Abs(vertical) < .001f) return false;
+            if (_freeCameraPositionInitialized) {
+                Vector3 displacement = position - _lastFreeCameraPosition;
+                // Use the 60-units/s movement already applied by the native
+                // FreeCameraObject, rather than replacing it with a slower
+                // per-frame input multiplier. Reject teleports/focus jumps.
+                if (displacement.sqrMagnitude < 25f) {
+                    _pivot += new Vector3(displacement.x, 0f, displacement.z);
+                    _hasNativeFocusTarget = false;
+                    _nativeFollowCharacter = null;
+                    _nativeFocusSuppressed = true;
+                }
+            }
+            _lastFreeCameraPosition = position;
+            _freeCameraPositionInitialized = true;
+            return true;
+        }
+
         private void TrackNativeFocus() {
             if (!ZoomOrbit || _firstPersonNow || _nativeFocusSuppressed || !TryGetFreeCameraPosition(out Vector3 target)) return;
             if (!_freeCameraPositionInitialized) {
