@@ -229,7 +229,11 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 }
                 bool leftPressed = Input.GetMouseButton(0) && (_panning ||
                     (_firstPersonNow && inputAllowed));
-                float scroll = inputAllowed ? InputService.GetMouseScroll() : 0f;
+                // Do not also zoom the map when the native discard/quick-phrase
+                // scroll pane is consuming the same wheel event. FairyGUI
+                // panels can be scrollable GComponents rather than GLists.
+                float scroll = inputAllowed && !PointerOverScrollableUi()
+                    ? InputService.GetMouseScroll() : 0f;
                 if (Math.Abs(scroll) > .001f) {
                     if (_firstPersonNow) _firstPersonFov = Clamp(_firstPersonFov - scroll * ScrollStep,
                         8f, 120f);
@@ -245,7 +249,6 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                             -85f, 85f);
                     }
                 } else if (_nativeFollowCharacter != null) FollowNativeTarget();
-                else if (_hasNativeFocusTarget) EaseToNativeFocus(_lastNativeFocusTarget);
 
                 ApplyPose(camera);
                 UpdateCharacterBillboards();
@@ -426,6 +429,27 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     // the start of a map drag.
                 }
             } catch { /* Treat a disappearing UI node as non-interactive. */ }
+            return false;
+        }
+
+        private static bool PointerOverScrollableUi() {
+            try {
+                for (GObject? obj = GRoot.inst?.touchTarget; obj != null; obj = obj.parent) {
+                    if (obj is GList || obj is GScrollBar) return true;
+                    if (obj is GComponent component && component.scrollPane != null) return true;
+                    // Some native card/quick-chat panels implement mouse-wheel
+                    // navigation without creating an actual ScrollPane.
+                    string kind = obj.GetType().Name;
+                    string label = obj.name ?? "";
+                    if (kind.IndexOf("Discard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        kind.IndexOf("Expression", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        kind.IndexOf("QuickPhrase", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        label.IndexOf("Discard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        label.IndexOf("Expression", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        label.IndexOf("QuickPhrase", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
+            } catch { /* a popup can be disposed while changing scenes */ }
             return false;
         }
 

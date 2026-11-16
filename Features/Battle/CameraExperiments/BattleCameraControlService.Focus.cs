@@ -107,6 +107,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             if (character == null) return;
             _nativeFollowCharacter = character;
             _hasNativeFocusTarget = false;
+            _nativeFocusSuppressed = false;
+            UpdateNativeFocusBaseline();
         }
 
         /// <summary>
@@ -148,12 +150,16 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 _freeCameraPositionInitialized = true;
                 return;
             }
-            if ((target - _lastFreeCameraPosition).sqrMagnitude > .3f) {
+            Vector3 change = target - _lastFreeCameraPosition;
+            if (change.sqrMagnitude > .0001f) {
+                // The native CameraManager already animates freeObject to the
+                // selected character's tile. Mirror its DELTA, not an absolute
+                // actor position + the stale map-center calibration: that
+                // produced a large screen-space drop at non-default zoom.
+                _pivot += new Vector3(change.x, 0f, change.z);
                 _lastFreeCameraPosition = target;
                 _lastNativeFocusTarget = target;
-                _hasNativeFocusTarget = true;
-                Character? nearest = FindActorAtLand(target);
-                if (nearest != null) _nativeFollowCharacter = nearest;
+                _hasNativeFocusTarget = false;
             }
         }
 
@@ -195,32 +201,12 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         }
 
         private void FollowNativeTarget() {
-            Character? character = _nativeFollowCharacter;
-            UnitLand? land = character?.standLand;
-            if (land == null || !SafeTransformAccess.TryTransform(land, out Transform transform) ||
-                !SafeTransformAccess.TryPosition(transform, out Vector3 position)) {
-                _nativeFollowCharacter = null;
-                if (_hasNativeFocusTarget) EaseToNativeFocus(_lastNativeFocusTarget);
-                return;
-            }
-            // CameraManager.MoveCameraToPlayer calls ControlFreeCamera with
-            // character.standLand.transform.position. Match that map-plane
-            // target, not the animated actor's transform or a +3m eye offset.
-            // The zoom changes only the lens; preserving pivot.y also keeps
-            // the original Cinemachine board framing at every zoom level.
-            _hasNativeFocusTarget = false;
-            EaseToNativeFocus(position);
-        }
-
-        private void EaseToNativeFocus(Vector3 position) {
-            // Mirror the native camera's free-object displacement, not the
-            // map center itself. The board view can be many tiles away from
-            // freeObject initially, especially after zooming or orbiting.
-            Vector3 target = new Vector3(position.x + _nativePivotOffset.x,
-                _pivot.y, position.z + _nativePivotOffset.z);
-            float dt = Math.Max(0.001f, Time.unscaledDeltaTime);
-            float blend = 1f - (float)Math.Exp(-NativeFocusEaseSpeed * dt);
-            _pivot = Vector3.Lerp(_pivot, target, blend);
+            // All normal portrait buttons call the game's own
+            // Character.SwitchCamera/CameraManager.MoveCameraToPlayer. The
+            // freeObject is the authoritative native target; following its
+            // displacement preserves the current camera orbit and zoom.
+            // Never add the old static nativePivotOffset to an actor's tile.
+            TrackNativeFocus();
         }
 
         private void CancelNativeFollow() {
