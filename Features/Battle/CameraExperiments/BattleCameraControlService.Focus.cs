@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using BattleCamera.Framework.Unity;
 using Core.Mark;
 using Core.Scene;
@@ -13,6 +14,11 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private Character? _nativeFollowCharacter;
         private Vector3 _lastFreeCameraPosition;
         private Vector3 _lastNativeFocusTarget;
+        // Authored map center is not the native FreeCameraObject's origin.
+        // Keep their difference when translating native portrait targets.
+        private Vector3 _nativePivotOffset;
+        private static readonly FieldInfo? CachedMonsterSelect = typeof(UIManager).GetField(
+            "_cachedBattleSelectMonsterWindow", BindingFlags.Instance | BindingFlags.NonPublic);
         private bool _freeCameraPositionInitialized;
         private bool _hasNativeFocusTarget;
         private bool _nativeFocusSuppressed;
@@ -51,6 +57,51 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             return character != null;
         }
 
+        private static bool IsMonsterSelectionShowing() {
+            if (!UIManager.hasInstance || CachedMonsterSelect == null) return false;
+            try {
+                return CachedMonsterSelect.GetValue(UIManager.inst) is BattleSelectMonsterWindow window &&
+                    window.isShowing && window.contentPane is UIBattleSelectMonsterWindow pane &&
+                    !pane.isDisposed && pane.onStage;
+            } catch { return false; }
+        }
+
+        /// <summary>
+        /// The original BattleMonsterWindow selects a Character by the clicked
+        /// UIButton_MonsterItem and calls Character.SwitchCamera(). The MOD
+        /// owns the output CinemachineBrain, so mirror the same target rather
+        /// than waiting for the native camera to take over the render camera.
+        /// </summary>
+        private bool TryGetMonsterPortraitAtPointer(out Character? character) {
+            character = null;
+            if (!ZoomOrbit || _firstPersonNow || !IsMonsterSelectionShowing() ||
+                !GameLogicManager.hasInstance) return false;
+            try {
+                object? cached = CachedMonsterSelect?.GetValue(UIManager.inst);
+                if (!(cached is BattleSelectMonsterWindow window)) return false;
+                GObject? target = GRoot.inst?.touchTarget;
+                while (target != null && !ReferenceEquals(target, window.contentPane)) {
+                    if (target is UIButton_MonsterItem item && item.data is long playerId) {
+                        character = GameLogicManager.inst.battle?.GetPlayerDataById(playerId)?.CharacterInst;
+                        return character != null;
+                    }
+                    target = target.parent;
+                }
+            } catch { /* Monster selection is closing or being rebuilt. */ }
+            return false;
+        }
+
+        private void CalibrateNativeFocus() {
+            if (TryGetFreeCameraPosition(out Vector3 freePosition)) {
+                _nativePivotOffset = _pivot - freePosition;
+                _lastFreeCameraPosition = freePosition;
+                _freeCameraPositionInitialized = true;
+            } else {
+                _nativePivotOffset = Vector3.zero;
+                _freeCameraPositionInitialized = false;
+            }
+        }
+
         private void StartNativeFollow(Character? character) {
             if (character == null) return;
             _nativeFollowCharacter = character;
@@ -66,6 +117,9 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private void TrackNativeFocus() {
             if (!ZoomOrbit || _firstPersonNow || _nativeFocusSuppressed || !TryGetFreeCameraPosition(out Vector3 target)) return;
             if (!_freeCameraPositionInitialized) {
+                // The native camera may become available one frame after
+                // Acquire; calibrate at the moment its transform first exists.
+                _nativePivotOffset = _pivot - target;
                 _lastFreeCameraPosition = target;
                 _freeCameraPositionInitialized = true;
                 return;
@@ -135,7 +189,11 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         }
 
         private void EaseToNativeFocus(Vector3 position) {
-            Vector3 target = new Vector3(position.x, _pivot.y, position.z);
+            // Mirror the native camera's free-object displacement, not the
+            // map center itself. The board view can be many tiles away from
+            // freeObject initially, especially after zooming or orbiting.
+            Vector3 target = new Vector3(position.x + _nativePivotOffset.x,
+                _pivot.y, position.z + _nativePivotOffset.z);
             float dt = Math.Max(0.001f, Time.unscaledDeltaTime);
             float blend = 1f - (float)Math.Exp(-NativeFocusEaseSpeed * dt);
             _pivot = Vector3.Lerp(_pivot, target, blend);
@@ -152,6 +210,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _nativeFocusSuppressed = false;
             _freeCameraPositionInitialized = false;
             _lastFreeCameraPosition = Vector3.zero;
+            _nativePivotOffset = Vector3.zero;
         }
 
         private void FollowFirstPerson() {

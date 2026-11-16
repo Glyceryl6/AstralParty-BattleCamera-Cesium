@@ -46,7 +46,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         // view when the same scene resumes, rather than reinitializing zoom.
         private struct SavedBoardView {
             internal BattleSceneController Scene;
-            internal Vector3 Pivot, OriginalOrbitOffset;
+            internal Vector3 Pivot, OriginalOrbitOffset, NativePivotOffset;
             internal Quaternion OriginalRotation;
             internal Vector3 OriginalPosition;
             internal float BaseDistance, ZoomFactor, MapYaw, MapPitch, LookYaw, LookPitch;
@@ -158,7 +158,8 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _fightVisibleSince = -1f;
             // A popup may temporarily capture mouse input, but it must not
             // destroy the current map orbit and cause a jump when dismissed.
-            if (UiService.IsAnyWindowOpen() && !FightOverlayVisible()) {
+            if (UiService.IsAnyWindowOpen() && !FightOverlayVisible() &&
+                !IsMonsterSelectionShowing()) {
                 _panning = _rotating = false;
                 return;
             }
@@ -185,6 +186,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 if (Input.GetMouseButtonDown(0)) {
                     Character? portraitTarget;
                     bool onPortrait = TryGetPortraitAtPointer(out portraitTarget);
+                    if (!onPortrait) onPortrait = TryGetMonsterPortraitAtPointer(out portraitTarget);
                     _panning = inputAllowed && !onPortrait && !_firstPersonNow &&
                         (ZoomOrbit || Unbounded) && !MarkInputConsume.IsConsumed();
                     if (_panning) {
@@ -308,6 +310,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             _zoomFactor = 1f;
             _firstPersonNow = false;
             _firstPersonLookInitialized = false;
+            CalibrateNativeFocus();
             // A fight scene temporarily switches to a cinematic virtual cam.
             // Resume the exact board view only in that same live scene.
             if (_fightView.HasValue && _fightView.Value.Scene == scene) {
@@ -316,6 +319,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                 _originalRotation = saved.OriginalRotation;
                 _pivot = saved.Pivot;
                 _originalOrbitOffset = saved.OriginalOrbitOffset;
+                _nativePivotOffset = saved.NativePivotOffset;
                 _baseDistance = saved.BaseDistance;
                 _zoomFactor = saved.ZoomFactor;
                 _mapYaw = saved.MapYaw;
@@ -351,6 +355,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                         Scene = _ownedScene, OriginalPosition = _originalPosition,
                         OriginalRotation = _originalRotation, Pivot = _pivot,
                         OriginalOrbitOffset = _originalOrbitOffset,
+                        NativePivotOffset = _nativePivotOffset,
                         BaseDistance = _baseDistance, ZoomFactor = _zoomFactor,
                         MapYaw = _mapYaw, MapPitch = _mapPitch,
                         LookYaw = _lookYaw, LookPitch = _lookPitch,
