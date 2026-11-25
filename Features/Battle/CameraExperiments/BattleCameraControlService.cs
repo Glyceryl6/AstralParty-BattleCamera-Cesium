@@ -1,11 +1,14 @@
 using System;
-using System.Reflection;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using BattleCamera.Framework.Unity;
 using Core;
 using AstralProbe.Input;
+using CesiumLoader.SDK.Cameras;
 using CesiumLoader.SDK.Inputs;
 using CesiumLoader.SDK.Logging;
 using CesiumLoader.SDK.UserInterface;
+using Cinemachine;
 using Core.Mark;
 using Core.Scene;
 using Core.Unit;
@@ -15,52 +18,32 @@ using UI;
 using UnityEngine;
 
 namespace BattleCamera.Features.Battle.CameraExperiments {
-    /// <summary>
-    /// Always-on battle camera. F6 only toggles free-look while first-person is active;
-    /// player focus remains the game's native portrait-click behavior.
-    /// </summary>
+    /// <summary>保留游戏 Cinemachine 的选角、跟随和过渡，只在它输出后调整观察视角。</summary>
     internal sealed partial class BattleCameraControlService : IDisposable {
-        private Camera? _owned;
-        private BattleSceneController? _ownedScene;
-        private Behaviour? _ownedBrain;
-        private bool _originalBrainEnabled;
-        private bool _originalMouseControl;
-        private bool _originalOrthographic;
-        private float _originalOrthoSize;
-        private float _originalFov;
-        private float _firstPersonFov;
-        private Vector3 _originalPosition;
-        private Quaternion _originalRotation;
-        private float _baseDistance = 30f;
-        private float _zoomFactor = 1f;
-        private float _mapYaw;
-        private float _mapPitch;
-        private float _lookYaw;
-        private float _lookPitch;
-        private bool _firstPersonLookInitialized;
-        private bool _active;
-        private float _fightVisibleSince = -1f;
-        private SavedBoardView? _fightView;
+        private readonly Dictionary<Transform, Quaternion> _originalRotations = new Dictionary<Transform, Quaternion>();
+        private const int MaxBillboards = 80;
 
-        // A combat cinematic owns the native camera. Restore the previous board
-        // view when the same scene resumes, rather than reinitializing zoom.
-        private struct SavedBoardView {
-            internal BattleSceneController Scene;
-            internal Vector3 Pivot, OriginalOrbitOffset, NativePivotOffset;
-            internal Quaternion OriginalRotation;
-            internal Vector3 OriginalPosition;
-            internal float BaseDistance, ZoomFactor, MapYaw, MapPitch, LookYaw, LookPitch;
-            internal float OriginalOrthoSize, OriginalFov, FirstPersonFov;
-            internal bool OriginalOrthographic, FirstPerson, FirstPersonLookInitialized;
-        }
-        private bool _freeLook;
-        private bool _firstPersonNow;
-        private Vector3 _pivot;
-        private Vector3 _originalOrbitOffset;
+        private Camera? _owned;
+        private BattleSceneController? _ownedScene, _suspendedScene;
+        private CinemachineBrain? _ownedBrain;
+        private bool _active, _originalMouseControl, _originalOrthographic;
+        private bool _nativePoseValid;
+        private Vector3 _nativeEye, _nativePivot;
+        private Quaternion _nativeRotation;
+        private float _nativeFov, _nativeOrthoSize, _nativeDistance = 30f;
+        private float _zoomFactor = 1f;
+        private float _mapYaw, _mapPitch;
+        private bool _customOrbit, _orthographic;
+        private float _lookYaw, _lookPitch, _firstPersonFov = 60f;
+        private bool _firstPersonNow, _firstPersonLookInitialized, _freeLook;
+        private Vector3 _firstPersonEye;
         private bool _panning, _rotating;
-        private Vector3 _lastPanPointer;
+        private Vector2 _lastPanPointer;
+        private float _visibleHalfHeight = 10f, _viewYaw, _viewPitch = 60f;
+        private Vector3 _displayPivot;
         private HotkeyChord _freeLookKey;
         private DateTime _warnAt = DateTime.MinValue;
+        private DateTime _retryAt = DateTime.MinValue;
 
         internal bool Enabled { get; set; }
         internal bool ZoomOrbit { get; set; }
@@ -71,342 +54,319 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         internal float ScrollStep { get; set; } = 8f;
         internal float PanSpeed { get; set; } = 2f;
         internal bool Active => _active;
-        internal bool InBattle => Enabled && GameLogicManager.hasInstance &&
-            BattleSceneActive() && !SettlementShowing();
+        internal bool InBattle => Enabled && GameLogicManager.hasInstance && BattleSceneActive() && !SettlementShowing();
 
         internal void Configure(string freeLook) => _freeLookKey = HotkeyChord.Parse(freeLook);
-
-        internal bool GetOption(int index) => index == 0 ? ZoomOrbit :
-            index == 1 ? Unbounded : index == 2 && FirstPerson;
+        internal bool GetOption(int index) => index == 0 ? ZoomOrbit : index == 1 ? Unbounded :
+            index == 2 ? FirstPerson : index == 3 && _orthographic;
 
         internal void SetOption(int index, bool value) {
             switch (index) {
                 case 0:
                     ZoomOrbit = value;
-                    if (!value) {
-                        _zoomFactor = 1f;
-                        _mapYaw = _mapPitch = 0f;
-                    }
+                    if (!value) { _zoomFactor = 1f; _customOrbit = false; _orthographic = _originalOrthographic; }
                     break;
-                case 1: Unbounded = value; break;
+                case 1:
+                    Unbounded = value;
+                    if (!value && !ZoomOrbit) ReturnToNative();
+                    break;
                 case 2:
                     FirstPerson = value;
-                    if (!value && _firstPersonNow) {
-                        _firstPersonNow = false;
-                        _freeLook = false;
-                        _firstPersonLookInitialized = false;
-                    }
+                    if (!value) LeaveFirstPerson();
+                    break;
+                case 3:
+                    if (!InBattle || FightCombatActive()) return;
+                    ZoomOrbit = true;
+                    try { if (EnsureAcquired()) _orthographic = value; }
+                    catch (Exception ex) { Fail(ex); }
                     break;
             }
         }
 
-        internal float GetParameter(int index) => index == 0 ? Sensitivity :
-            index == 1 ? PanSpeed : index == 2 ? ScrollStep : EyeHeight;
-
+        internal float GetParameter(int index) => index == 0 ? Sensitivity : index == 1 ? PanSpeed : index == 2 ? ScrollStep : EyeHeight;
         internal void ChangeParameter(int index, int direction) {
             float delta = direction < 0 ? -1f : 1f;
             switch (index) {
-                case 0: Sensitivity = Math.Max(.25f, Math.Min(8f, Sensitivity + delta * .25f)); break;
-                case 1: PanSpeed = Math.Max(.25f, Math.Min(12f, PanSpeed + delta * .25f)); break;
-                case 2: ScrollStep = Math.Max(1f, Math.Min(40f, ScrollStep + delta)); break;
-                case 3: EyeHeight = Math.Max(.5f, Math.Min(10f, EyeHeight + delta * .25f)); break;
+                case 0: Sensitivity = Clamp(Sensitivity + delta * .25f, .25f, 8f); break;
+                case 1: PanSpeed = Clamp(PanSpeed + delta * .25f, .25f, 12f); break;
+                case 2: ScrollStep = Clamp(ScrollStep + delta, 1f, 40f); break;
+                case 3: EyeHeight = Clamp(EyeHeight + delta * .25f, .5f, 10f); break;
             }
         }
 
-        private void ToggleFirstPerson() {
-            if (!FirstPerson) return;
-            _firstPersonNow = !_firstPersonNow;
-            if (_firstPersonNow) {
-                _firstPersonLookInitialized = false;
-                _firstPersonFov = Math.Max(8f, Math.Min(120f, _originalFov));
-            } else {
-                _freeLook = false;
-                _firstPersonLookInitialized = false;
-            }
+        private void LeaveFirstPerson() {
+            _firstPersonNow = false;
+            _freeLook = false;
+            _firstPersonLookInitialized = false;
         }
 
         internal void PanelAction(int index) {
-            if (index != 0 || !FirstPerson || !InBattle || FightCombatActive()) return;
+            if (!InBattle || FightCombatActive()) return;
             try {
-                BattleSceneController scene = BattleSceneController.inst;
-                Camera camera = scene.mainCamera;
-                if (camera == null) return;
-                if (_active && (scene != _ownedScene || camera != _owned)) Release();
-                if (!_active && !Acquire(scene, camera)) return;
-                ToggleFirstPerson();
-                if (_firstPersonNow) FollowFirstPerson();
-                else if (HasNativeFollowTarget) FollowNativeTarget();
-                ApplyPose(camera);
-            } catch (Exception ex) {
-                SdkLog.Warn("BattleCamera", "第一人称切换失败：" + ex.Message);
-                Release();
-            }
+                if (index == 0 && !FirstPerson) return;
+                if (!EnsureAcquired()) return;
+                if (index == 0) {
+                    if (_firstPersonNow) LeaveFirstPerson();
+                    else {
+                        _firstPersonNow = true;
+                        _firstPersonLookInitialized = false;
+                        _firstPersonFov = Clamp(_nativeFov, 8f, 120f);
+                        FollowFirstPerson();
+                    }
+                    return;
+                }
+                // 预设在棋盘模式下生效；第一人称独立保存，不覆盖棋盘的观察点和缩放。
+                LeaveFirstPerson();
+                ZoomOrbit = true;
+                switch (index) {
+                    case 1: SetView(0f, 90f); break; // 俯视
+                    case 2: SetView(0f, 0f); break;  // 前视（沿 +Z）
+                    case 3: SetView(-90f, 0f); break; // 右侧视（从 +X 朝向原点）
+                    case 4: _customOrbit = false; _orthographic = _originalOrthographic; break;
+                }
+            } catch (Exception ex) { Fail(ex); }
+        }
+
+        private void SetView(float yaw, float pitch) {
+            _customOrbit = _orthographic = true;
+            _mapYaw = yaw;
+            _mapPitch = pitch;
         }
 
         internal void Tick(bool pointerOverPanel = false) {
-            if (!Enabled || !GameLogicManager.hasInstance || !UIManager.hasInstance ||
-                !BattleSceneActive() || SettlementShowing()) {
-                _fightView = null;
-                Release();
-                return;
-            }
-            if (!ZoomOrbit && !Unbounded && !_firstPersonNow) {
-                Release();
-                return;
-            }
+            if (!InBattle) { Release(); return; }
             if (FightCombatActive()) {
-                SuspendForFight();
+                if (_active) { _suspendedScene = _ownedScene; Release(preserveView: true); }
                 return;
             }
-            _fightVisibleSince = -1f;
-            // A popup may temporarily capture mouse input, but it must not
-            // destroy the current map orbit and cause a jump when dismissed.
-            if (UiService.IsAnyWindowOpen() && !FightOverlayVisible() &&
-                !IsMonsterSelectionShowing()) {
-                _panning = _rotating = false;
-                return;
-            }
+            if (!ZoomOrbit && !Unbounded && !_firstPersonNow) { Release(); return; }
             try {
-                BattleSceneController scene = BattleSceneController.inst;
-                Camera camera = scene.mainCamera;
-                if (camera == null) { Release(); return; }
-                if (_active && (scene != _ownedScene || camera != _owned)) Release();
-                if (!_active && !Acquire(scene, camera)) return;
-                // Cinemachine can be reactivated by a game transition; when
-                // back on the board we still own the render camera.
-                if (_ownedBrain != null && _ownedBrain.enabled) _ownedBrain.enabled = false;
-                if (GameSettings.MouseControl) GameSettings.MouseControl = false;
-
-                // The FairyGUI hit target changes when a gesture crosses a
-                // character portrait or another image. Decide whether a drag
-                // starts only on MouseDown; continue until MouseUp regardless
-                // of the hovered object. Never steal a gesture that starts on UI.
-                // Stage.isTouchOnUI also returns true for map character and
-                // monster textures. Only actual interactive HUD controls must
-                // block dragging; character sprites are part of the map.
+                if (!EnsureAcquired()) return;
+                bool blockedByWindow = UiService.IsAnyWindowOpen() && !FightOverlayVisible() && !IsMonsterSelectionShowing();
+                if (blockedByWindow) { _panning = _rotating = false; return; }
                 bool inputAllowed = !pointerOverPanel && !PointerOverInteractiveControl();
-                bool toggleLook = _firstPersonNow && _freeLookKey.Pressed();
-                if (toggleLook) _freeLook = !_freeLook;
-                if (!Input.GetMouseButton(0)) _panning = false;
-                if (!Input.GetMouseButton(1)) _rotating = false;
-                if (Input.GetMouseButtonDown(0)) {
-                    Character? portraitTarget;
-                    bool onPortrait = TryGetPortraitAtPointer(out portraitTarget);
-                    if (!onPortrait) onPortrait = TryGetMonsterPortraitAtPointer(out portraitTarget);
+                if (_firstPersonNow && _freeLookKey.Pressed()) _freeLook = !_freeLook;
+                if (!InputService.IsMouseButtonHeld(0)) _panning = false;
+                if (!InputService.IsMouseButtonHeld(1)) _rotating = false;
+                if (InputService.IsMouseButtonPressed(0)) {
+                    bool onPortrait = TryGetPortraitAtPointer(out _) || TryGetMonsterPortraitAtPointer(out _);
+                    if (onPortrait && !MarkInputConsume.IsConsumed()) ReturnToNative();
                     _panning = inputAllowed && !onPortrait && !_firstPersonNow &&
                         (ZoomOrbit || Unbounded) && !MarkInputConsume.IsConsumed();
-                    if (_panning) {
-                        _lastPanPointer = Input.mousePosition;
-                        CancelNativeFollow();
-                        _nativeFocusSuppressed = true;
-                        UpdateNativeFocusBaseline();
-                    } else if (onPortrait && portraitTarget != null &&
-                        !MarkInputConsume.IsConsumed()) {
-                        _nativeFocusSuppressed = false;
-                        StartNativeFollow(portraitTarget);
-                    }
+                    if (_panning && !InputService.TryGetMousePosition(out _lastPanPointer)) _panning = false;
                 }
-                if (Input.GetMouseButtonDown(1))
-                    _rotating = inputAllowed && ZoomOrbit && !_firstPersonNow &&
-                        !MarkInputConsume.IsConsumed();
-                if (!TrackNativeKeyboardMovement() && !_nativeFocusSuppressed) TrackNativeFocus();
-                if (_rotating && Input.GetMouseButton(1)) {
-                    _mapYaw += InputService.GetAxis("Mouse X") * Sensitivity;
-                    _mapPitch = Clamp(_mapPitch - InputService.GetAxis("Mouse Y") * Sensitivity, -80f, 80f);
+                if (InputService.IsMouseButtonPressed(1))
+                    _rotating = inputAllowed && ZoomOrbit && !_firstPersonNow && !MarkInputConsume.IsConsumed();
+                if (!_firstPersonNow && GameSettings.KeyControl &&
+                    (Math.Abs(GameSettings.GetAxis("Horizontal")) > .001f || Math.Abs(GameSettings.GetAxis("Vertical")) > .001f))
+                    ReturnToNative();
+                if (_rotating && InputService.IsMouseButtonHeld(1)) {
+                    if (!_customOrbit) { _mapYaw = _viewYaw; _mapPitch = _viewPitch; _customOrbit = true; }
+                    _mapYaw = WrapAngle(_mapYaw + InputService.GetAxis("Mouse X") * Sensitivity);
+                    _mapPitch = Clamp(_mapPitch - InputService.GetAxis("Mouse Y") * Sensitivity, 5f, 89.5f);
                 }
-                if (_panning && Input.GetMouseButton(0)) {
-                    // Use pixel displacement as in the old camera MOD, not
-                    // smoothed Unity Mouse X/Y axes. Do not slow panning down
-                    // when the user zooms in to inspect the map.
-                    Vector3 pointer = Input.mousePosition;
-                    Vector3 delta = pointer - _lastPanPointer;
+                if (_panning && InputService.IsMouseButtonHeld(0) &&
+                    InputService.TryGetMousePosition(out Vector2 pointer)) {
+                    Vector2 delta = pointer - _lastPanPointer;
                     _lastPanPointer = pointer;
-                    Quaternion rotation = MapRotation();
-                    Vector3 right = Vector3.ProjectOnPlane(rotation * Vector3.right, Vector3.up).normalized;
-                    Vector3 up = Vector3.ProjectOnPlane(rotation * Vector3.up, Vector3.up).normalized;
-                    float speed = .08f * (PanSpeed / 2f) * Math.Max(1f, _zoomFactor);
-                    _pivot -= (right * delta.x + up * delta.y) * speed;
+                    if (delta.sqrMagnitude > .01f) PanBoard(delta);
                 }
-                bool leftPressed = Input.GetMouseButton(0) && (_panning ||
-                    (_firstPersonNow && inputAllowed));
-                // Do not also zoom the map when the native discard/quick-phrase
-                // scroll pane is consuming the same wheel event. FairyGUI
-                // panels can be scrollable GComponents rather than GLists.
-                float scroll = inputAllowed && !PointerOverScrollableUi()
-                    ? InputService.GetMouseScroll() : 0f;
+                float scroll = inputAllowed && !PointerOverScrollableUi() ? InputService.GetMouseScroll() : 0f;
                 if (Math.Abs(scroll) > .001f) {
-                    if (_firstPersonNow) _firstPersonFov = Clamp(_firstPersonFov - scroll * ScrollStep,
-                        8f, 120f);
-                    else if (ZoomOrbit) _zoomFactor = Clamp(_zoomFactor * (float)Math.Pow(.82f,
-                        scroll * ScrollStep / 8f),
-                        .06f, 8f);
+                    if (_firstPersonNow) _firstPersonFov = Clamp(_firstPersonFov - scroll * ScrollStep, 8f, 120f);
+                    else if (ZoomOrbit) _zoomFactor = Clamp(_zoomFactor * (float)Math.Pow(.82f, scroll * ScrollStep / 8f), .06f, 8f);
                 }
-                if (_firstPersonNow && FirstPerson) {
-                    FollowFirstPerson();
-                    if (inputAllowed && (_freeLook || leftPressed)) {
-                        _lookYaw += InputService.GetAxis("Mouse X") * Sensitivity;
-                        _lookPitch = Clamp(_lookPitch - InputService.GetAxis("Mouse Y") * Sensitivity,
-                            -85f, 85f);
-                    }
-                } else if (_nativeFollowCharacter != null) FollowNativeTarget();
-
-                ApplyPose(camera);
-                UpdateCharacterBillboards();
-            } catch (Exception ex) {
-                if (DateTime.UtcNow >= _warnAt) {
-                    _warnAt = DateTime.UtcNow.AddSeconds(30);
-                    SdkLog.Warn("BattleCamera", "战斗相机暂不可用：" + ex.Message);
+                if (_firstPersonNow && FirstPerson && inputAllowed && (_freeLook || InputService.IsMouseButtonHeld(0))) {
+                    _lookYaw = WrapAngle(_lookYaw + InputService.GetAxis("Mouse X") * Sensitivity);
+                    _lookPitch = Clamp(_lookPitch - InputService.GetAxis("Mouse Y") * Sensitivity, -85f, 85f);
                 }
-                Release();
-            }
+            } catch (Exception ex) { Fail(ex); }
         }
 
         internal void ResetView() {
             ZoomOrbit = Unbounded = FirstPerson = false;
-            _firstPersonNow = false;
-            _zoomFactor = 1f;
-            _fightView = null;
             Release();
         }
 
-        private static float Clamp(float value, float minimum, float maximum) =>
-            Math.Max(minimum, Math.Min(maximum, value));
-
-        private Quaternion OrbitDelta() =>
-            Quaternion.AngleAxis(_mapYaw, Vector3.up) *
-            Quaternion.AngleAxis(_mapPitch, _originalRotation * Vector3.right);
-
-        private Quaternion MapRotation() => OrbitDelta() * _originalRotation;
-
-        private static Behaviour? FindBrain(BattleSceneController scene, Camera camera) {
-            try {
-                PropertyInfo? property = typeof(BattleSceneController).GetProperty("cinemachineBrain");
-                if (property?.GetValue(scene) is Behaviour nativeBrain) return nativeBrain;
-            } catch { /* Try the Unity component directly on a stripped build. */ }
-            return camera.GetComponent("CinemachineBrain") as Behaviour;
-        }
-
-        private bool Acquire(BattleSceneController scene, Camera camera) {
-            // Capture a real Cinemachine render camera, not Camera.main (which
-            // can point at a different overlay camera in HybridCLR builds).
-            if (!SafeTransformAccess.TryCameraTransform(camera, out Transform transform) ||
-                !SafeTransformAccess.TryPosition(transform, out Vector3 eye) ||
-                !SafeTransformAccess.TryRotation(transform, out Quaternion rotation)) return false;
-            Behaviour? brain = FindBrain(scene, camera);
-            if (brain == null) {
-                if (DateTime.UtcNow >= _warnAt) {
-                    _warnAt = DateTime.UtcNow.AddSeconds(20);
-                    SdkLog.Warn("BattleCamera", "未找到战斗相机的 CinemachineBrain，已跳过镜头接管");
-                }
-                return false;
-            }
-            float fov = camera.fieldOfView;
-            bool orthographic = camera.orthographic;
-            float orthoSize = camera.orthographicSize;
-            bool brainEnabled = brain.enabled;
-            Vector3 forward = rotation * Vector3.forward;
-            float distance = forward.y < -.025f ? -eye.y / forward.y : 30f;
-            distance = Clamp(distance, 4f, 100f);
-            _baseDistance = distance;
-            _originalPosition = eye;
-            _originalRotation = rotation;
-            // Match the legacy MOD: orbit around the actual authored map
-            // movement center, not the ground-ray intersection of the camera.
-            // Preserve the initial framing by retaining the original offset.
-            try { _pivot = scene.mapRangeManage != null
-                ? scene.mapRangeManage.moveCenter : eye + forward * distance; }
-            catch { _pivot = eye + forward * distance; }
-            _originalOrbitOffset = eye - _pivot;
-            _mapYaw = _mapPitch = 0f;
-            _originalOrthoSize = orthoSize;
-            _originalFov = fov;
-            _originalOrthographic = orthographic;
-            _firstPersonFov = Clamp(fov, 8f, 120f);
-            _zoomFactor = 1f;
-            _firstPersonNow = false;
-            _firstPersonLookInitialized = false;
-            CalibrateNativeFocus();
-            // A fight scene temporarily switches to a cinematic virtual cam.
-            // Resume the exact board view only in that same live scene.
-            if (_fightView.HasValue && _fightView.Value.Scene == scene) {
-                SavedBoardView saved = _fightView.Value;
-                _originalPosition = saved.OriginalPosition;
-                _originalRotation = saved.OriginalRotation;
-                _pivot = saved.Pivot;
-                _originalOrbitOffset = saved.OriginalOrbitOffset;
-                _nativePivotOffset = saved.NativePivotOffset;
-                _baseDistance = saved.BaseDistance;
-                _zoomFactor = saved.ZoomFactor;
-                _mapYaw = saved.MapYaw;
-                _mapPitch = saved.MapPitch;
-                _lookYaw = saved.LookYaw;
-                _lookPitch = saved.LookPitch;
-                _originalOrthoSize = saved.OriginalOrthoSize;
-                _originalFov = saved.OriginalFov;
-                _firstPersonFov = saved.FirstPersonFov;
-                _originalOrthographic = saved.OriginalOrthographic;
-                _firstPersonNow = saved.FirstPerson && FirstPerson;
-                _firstPersonLookInitialized = saved.FirstPersonLookInitialized;
-            }
-            _fightView = null;
-            _originalMouseControl = GameSettings.MouseControl;
-            _originalBrainEnabled = brainEnabled;
-            _ownedBrain = brain;
+        private bool EnsureAcquired() {
+            BattleSceneController scene = BattleSceneController.inst;
+            Camera camera = scene.mainCamera;
+            if (camera == null) { Release(); return false; }
+            if (_active && (scene != _ownedScene || camera != _owned)) Release();
+            if (_active) return true;
+            if (DateTime.UtcNow < _retryAt) return false;
+            CinemachineBrain brain = scene.cinemachineBrain;
+            if (brain == null || brain.ActiveVirtualCamera == null) return false;
             _ownedScene = scene;
             _owned = camera;
-            // Disable only the brain driving this render camera. Without this,
-            // its LateUpdate overwrites every rotation/zoom from our panel.
-            brain.enabled = false;
-            GameSettings.MouseControl = false;
-            _active = true;
-            return true;
+            _ownedBrain = brain;
+            _originalMouseControl = GameSettings.MouseControl;
+            _originalOrthographic = CameraService.GetOrthographic(camera);
+            if (_suspendedScene != scene) {
+                ResetBoardSettings();
+                _orthographic = _originalOrthographic;
+            }
+            _suspendedScene = null;
+            // 不禁用 Brain，不改虚拟相机优先级或 Follow，原版头像点击仍直接驱动原版运镜。
+            try {
+                _active = true;
+                SubscribeCameraUpdated();
+                GameSettings.MouseControl = false;
+                CaptureNativePose(brain);
+                return true;
+            } catch (Exception ex) { Fail(ex); return false; }
         }
 
-        private void SuspendForFight() {
-            if (_fightVisibleSince < 0f) {
-                _fightVisibleSince = Time.realtimeSinceStartup;
-                if (_active && _ownedScene != null) {
-                    _fightView = new SavedBoardView {
-                        Scene = _ownedScene, OriginalPosition = _originalPosition,
-                        OriginalRotation = _originalRotation, Pivot = _pivot,
-                        OriginalOrbitOffset = _originalOrbitOffset,
-                        NativePivotOffset = _nativePivotOffset,
-                        BaseDistance = _baseDistance, ZoomFactor = _zoomFactor,
-                        MapYaw = _mapYaw, MapPitch = _mapPitch,
-                        LookYaw = _lookYaw, LookPitch = _lookPitch,
-                        OriginalOrthoSize = _originalOrthoSize, OriginalFov = _originalFov,
-                        OriginalOrthographic = _originalOrthographic,
-                        FirstPerson = _firstPersonNow, FirstPersonLookInitialized = _firstPersonLookInitialized,
-                        FirstPersonFov = _firstPersonFov
-                    };
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void SubscribeCameraUpdated() => CinemachineCore.CameraUpdatedEvent.AddListener(OnNativeCameraUpdated);
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void UnsubscribeCameraUpdated() => CinemachineCore.CameraUpdatedEvent.RemoveListener(OnNativeCameraUpdated);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void CaptureNativePose(CinemachineBrain brain) {
+            // CurrentCameraState 是本帧虚拟相机混合后的输出，而不是上帧 Mod 写过的相机 Transform。
+            Cinemachine.CameraState state = brain.CurrentCameraState;
+            _nativeEye = state.FinalPosition;
+            _nativeRotation = state.FinalOrientation;
+            _nativeFov = Clamp(state.Lens.FieldOfView, 5f, 170f);
+            _nativeOrthoSize = Math.Max(.12f, state.Lens.OrthographicSize);
+            Vector3 forward = _nativeRotation * Vector3.forward;
+            float planeY = GameLogicManager.inst.battle?.mapCharacterOffsetHeight ?? 0f;
+            float distance = forward.y < -.001f ? (planeY - _nativeEye.y) / forward.y : 30f;
+            if (float.IsNaN(distance) || float.IsInfinity(distance) || distance <= .01f) distance = 30f;
+            _nativeDistance = distance;
+            _nativePivot = _nativeEye + forward * distance;
+            if (!_nativePoseValid) _displayPivot = _nativePivot;
+            _nativePoseValid = true;
+        }
+
+        private void OnNativeCameraUpdated(CinemachineBrain brain) {
+            if (!_active || brain != _ownedBrain || _owned == null) return;
+            try {
+                if (!InBattle || BattleSceneController.inst != _ownedScene) { Release(); return; }
+                if (FightCombatActive()) {
+                    _suspendedScene = _ownedScene;
+                    // Brain 已输出本帧演出位姿，不用旧棋盘快照覆盖它。
+                    Release(preserveView: true, nativeAlreadyApplied: true);
+                    return;
                 }
+                CaptureNativePose(brain);
+                TrackNativeFocusWhilePanned(brain);
+                ApplyPose(_owned);
+                if (_firstPersonNow || _customOrbit) UpdateCharacterBillboards();
+                else RestoreCharacterBillboards();
+            } catch (Exception ex) { Fail(ex); }
+        }
+
+        // 角色朝向与恢复逻辑集中在主文件，避免分部文件遗漏造成方法未定义。
+        private void UpdateCharacterBillboards() {
+            Camera? camera = _owned;
+            if (!_active || !GameLogicManager.hasInstance ||
+                !SafeTransformAccess.TryCameraTransform(camera, out Transform? cameraTransform) || cameraTransform == null ||
+                !SafeTransformAccess.TryRotation(cameraTransform, out Quaternion viewRotation)) return;
+            VisitLiveSprites(sprite => {
+                if (!_originalRotations.ContainsKey(sprite)) {
+                    // 未能保存原朝向时不要修改，避免退出 Mod 后无法恢复。
+                    if (!SafeTransformAccess.TryRotation(sprite, out Quaternion before)) return;
+                    _originalRotations.Add(sprite, before);
+                }
+                // Never rotate the gameplay Character root: only its visual child.
+                SafeTransformAccess.TrySetRotation(sprite, viewRotation);
+            });
+        }
+
+        private void RestoreCharacterBillboards() {
+            if (_originalRotations.Count == 0) return;
+            foreach (var pair in _originalRotations) {
+                if (pair.Key != null) SafeTransformAccess.TrySetRotation(pair.Key, pair.Value);
             }
-            // Wait until the fight overlay covers the board before handing
-            // back the camera; otherwise native lens values flash onscreen.
-            if (_active && Time.realtimeSinceStartup - _fightVisibleSince >= .8f)
-                Release(preserveFightView: true);
+            _originalRotations.Clear();
+        }
+
+        private void ForgetCharacterBillboards() => _originalRotations.Clear();
+
+        private static void VisitLiveSprites(Action<Transform> action) {
+            if (!GameLogicManager.hasInstance) return;
+            BattleLogic? battle = GameLogicManager.inst.battle;
+            if (battle == null) return;
+            int count = Math.Min(MaxBillboards, battle.PlayerDatas.Count);
+            for (int i = 0; i < count; i++) {
+                Character? character = battle.PlayerDatas[i]?.CharacterInst;
+                if (character == null || !SafeTransformAccess.TryCharacterTransform(character, out Transform? actor) || actor == null ||
+                    !SafeTransformAccess.TryFirstChild(actor, out Transform? visual) || visual == null) continue;
+                action(visual);
+            }
         }
 
         private void ApplyPose(Camera camera) {
-            if (!_active) return;
-            Quaternion rotation = _firstPersonNow
-                ? Quaternion.Euler(_lookPitch, _lookYaw, 0f) : MapRotation();
-            Vector3 position = _firstPersonNow ? _pivot :
-                _pivot + OrbitDelta() * _originalOrbitOffset;
-            camera.orthographic = !_firstPersonNow && _originalOrthographic;
-            if (_firstPersonNow) camera.fieldOfView = _firstPersonFov;
-            else if (_originalOrthographic)
-                camera.orthographicSize = Clamp(_originalOrthoSize * _zoomFactor, .12f, 1200f);
-            else {
-                float half = Clamp(_originalFov, 5f, 170f) * Mathf.Deg2Rad * .5f;
-                float fov = 2f * Mathf.Atan(Mathf.Tan(half) * _zoomFactor) * Mathf.Rad2Deg;
-                camera.fieldOfView = Clamp(fov, 8f, 150f);
+            if (!_nativePoseValid) return;
+            if (_firstPersonNow && FirstPerson && FollowFirstPerson()) {
+                WriteCamera(camera, _firstPersonEye, ViewRotation(_lookYaw, _lookPitch), false, _firstPersonFov, _nativeOrthoSize);
+                return;
             }
-            if (!SafeTransformAccess.TryCameraTransform(camera, out Transform transform) ||
-                !SafeTransformAccess.TrySetPosition(transform, position) ||
-                !SafeTransformAccess.TrySetRotation(transform, rotation))
-                throw new InvalidOperationException("战斗相机位置或旋转写入失败");
+            _displayPivot = ResolveBoardPivot();
+            Vector3 forward = _nativeRotation * Vector3.forward;
+            float yaw = (float)(Math.Atan2(forward.x, forward.z) * 180 / Math.PI);
+            float pitch = (float)(Math.Asin(Clamp(-forward.y, -1f, 1f)) * 180 / Math.PI);
+            if (Math.Abs(forward.y) > .9999f) {
+                Vector3 right = _nativeRotation * Vector3.right;
+                yaw = (float)(Math.Atan2(-right.z, right.x) * 180 / Math.PI);
+            }
+            _viewYaw = _customOrbit ? _mapYaw : yaw;
+            _viewPitch = _customOrbit ? _mapPitch : pitch;
+            Quaternion rotation = _customOrbit ? ViewRotation(_viewYaw, _viewPitch) : _nativeRotation;
+            bool orthographic = ZoomOrbit ? _orthographic : _originalOrthographic;
+            float factor = ZoomOrbit ? _zoomFactor : 1f;
+            float nativeHalfHeight = _originalOrthographic ? _nativeOrthoSize :
+                _nativeDistance * (float)Math.Tan(_nativeFov * Math.PI / 360);
+            float fov = _originalOrthographic && !orthographic
+                ? Clamp((float)(2 * Math.Atan(nativeHalfHeight / _nativeDistance) * 180 / Math.PI), 5f, 170f)
+                : _nativeFov;
+            // 正交用尺寸缩放，透视沿视线推进/拉远；观察点始终位于光轴上。
+            float distance = orthographic ? _nativeDistance : _nativeDistance * factor;
+            float far = CameraService.GetFarClipPlane(camera);
+            float near = CameraService.GetNearClipPlane(camera);
+            if (far > near && !orthographic && factor != 1f)
+                distance = Clamp(distance, Math.Max(.1f, near * 2f), Math.Max(near * 2f, far * .8f));
+            float size = Clamp(nativeHalfHeight * factor, .12f, 1200f);
+            _visibleHalfHeight = orthographic ? size : distance * (float)Math.Tan(fov * Math.PI / 360);
+            Vector3 eye = _displayPivot - (rotation * Vector3.forward) * distance;
+            WriteCamera(camera, eye, rotation, orthographic, fov, orthographic ? size : _nativeOrthoSize);
         }
+
+        private static void WriteCamera(Camera camera, Vector3 eye, Quaternion rotation, bool ortho, float fov, float size) {
+            if (!CameraService.SetOrthographic(camera, ortho) || !CameraService.SetFieldOfView(camera, fov) ||
+                !CameraService.SetOrthographicSize(camera, size) || !CameraService.SetPosition(camera, eye) ||
+                !CameraService.SetRotation(camera, rotation))
+                throw new InvalidOperationException("战斗相机位姿或镜头参数写入失败");
+        }
+
+        private static float Clamp(float value, float minimum, float maximum) => Math.Max(minimum, Math.Min(maximum, value));
+        private static float WrapAngle(float value) => (value % 360f + 540f) % 360f - 180f;
+        // 纯托管 yaw × pitch，避免 Quaternion.Euler 原生入口被裁剪，也不会产生滚转。
+        private static Quaternion ViewRotation(float yaw, float pitch) {
+            double y = yaw * Math.PI / 360, p = pitch * Math.PI / 360;
+            float sy = (float)Math.Sin(y), cy = (float)Math.Cos(y), sp = (float)Math.Sin(p), cp = (float)Math.Cos(p);
+            return new Quaternion(cy * sp, sy * cp, -sy * sp, cy * cp);
+        }
+
+        private void PanBoard(Vector2 delta) {
+            double yaw = _viewYaw * Math.PI / 180;
+            Vector3 right = new Vector3((float)Math.Cos(yaw), 0f, -(float)Math.Sin(yaw));
+            Vector3 up = new Vector3((float)Math.Sin(yaw), 0f, (float)Math.Cos(yaw));
+            float height = 720f;
+            try { height = Math.Max(1, RawScreenHeight()); } catch (Exception) { }
+            float units = 2f * Math.Max(.12f, _visibleHalfHeight) / height * (PanSpeed / 2f);
+            float tilt = Math.Max(.2f, (float)Math.Abs(Math.Sin(_viewPitch * Math.PI / 180)));
+            if (!_manualCenter) {
+                _manualPivot = _displayPivot;
+                RememberNativeFocus();
+            }
+            _manualCenter = true;
+            _returnOffset = Vector3.zero;
+            _manualPivot -= (right * delta.x + up * (delta.y / tilt)) * units;
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)] private static int RawScreenHeight() => Screen.height;
 
         private static bool SettlementShowing() {
             try {
@@ -476,59 +436,60 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             } catch { return false; }
         }
 
-        internal void Release(bool preserveFightView = false) {
-            bool sameBattle = GameLogicManager.hasInstance && _ownedScene != null &&
-                _ownedScene == BattleSceneController.inst;
-            if (_active) {
-                if (sameBattle) RestoreCharacterBillboards();
-                else ForgetCharacterBillboards();
-                // The Unity camera/brain can survive beyond the HybridCLR
-                // BattleSceneController. Always try restoring them, including
-                // when the logic singleton has already been disposed.
+        private void ResetBoardSettings() {
+            _zoomFactor = 1f;
+            _customOrbit = false;
+            _mapYaw = _mapPitch = 0f;
+            _manualCenter = false;
+            _manualNativeCamera = null;
+            _manualFreePositionValid = false;
+            _returnOffset = Vector3.zero;
+            LeaveFirstPerson();
+        }
+
+        private void Fail(Exception ex) {
+            if (DateTime.UtcNow >= _warnAt) {
+                _warnAt = DateTime.UtcNow.AddSeconds(30);
+                SdkLog.Warn("BattleCamera", "战斗相机暂不可用，已交还原版：" + ex.Message);
+            }
+            _retryAt = DateTime.UtcNow.AddSeconds(5);
+            Release();
+        }
+
+        internal void Release(bool preserveView = false, bool nativeAlreadyApplied = false) {
+            // 先停止回调，再恢复镜头，避免卸载后继续写已销毁的相机。
+            if (_ownedBrain != null || _active) {
+                try { UnsubscribeCameraUpdated(); }
+                catch (Exception ex) { SdkLog.Warn("BattleCamera", "移除相机回调失败：" + ex.Message); }
+            }
+            bool wasActive = _active;
+            _active = false;
+            try { RestoreCharacterBillboards(); } catch (Exception) { ForgetCharacterBillboards(); }
+            if (wasActive) {
                 try {
                     if (_owned != null) {
-                        _owned.orthographic = _originalOrthographic;
-                        _owned.orthographicSize = _originalOrthoSize;
-                        _owned.fieldOfView = _originalFov;
-                        if (!_originalBrainEnabled &&
-                            SafeTransformAccess.TryCameraTransform(_owned, out Transform transform)) {
-                            SafeTransformAccess.TrySetPosition(transform, _originalPosition);
-                            SafeTransformAccess.TrySetRotation(transform, _originalRotation);
+                        if (!nativeAlreadyApplied) CameraService.SetOrthographic(_owned, _originalOrthographic);
+                        if (_nativePoseValid && !nativeAlreadyApplied) {
+                            CameraService.SetFieldOfView(_owned, _nativeFov);
+                            CameraService.SetOrthographicSize(_owned, _nativeOrthoSize);
+                            CameraService.SetPosition(_owned, _nativeEye);
+                            CameraService.SetRotation(_owned, _nativeRotation);
                         }
                     }
-                    if (_ownedBrain != null) _ownedBrain.enabled = _originalBrainEnabled;
-                } catch (Exception e) {
-                    SdkLog.Warn("BattleCamera", "恢复原版镜头状态失败：" + e.Message);
-                }
-                // MouseControl is a static game setting, not a scene object.
-                // Restore it even after battle teardown to avoid disabling
-                // native mouse control in the lobby.
-                try { GameSettings.MouseControl = _originalMouseControl; }
-                catch (Exception e) {
-                    SdkLog.Warn("BattleCamera", "恢复原版鼠标设置失败：" + e.Message);
-                }
+                } catch (Exception ex) { SdkLog.Warn("BattleCamera", "恢复镜头失败：" + ex.Message); }
+                try { GameSettings.MouseControl = _originalMouseControl; } catch (Exception) { }
             }
-            _owned = null;
-            _ownedScene = null;
-            _ownedBrain = null;
-            _active = false;
-            _firstPersonNow = false;
-            _freeLook = false;
-            _firstPersonLookInitialized = false;
+            _owned = null; _ownedScene = null; _ownedBrain = null;
+            _nativePoseValid = false;
             _panning = _rotating = false;
-            ResetNativeFocusTracking();
-            if (!preserveFightView) _fightView = null;
+            if (!preserveView) { _suspendedScene = null; ResetBoardSettings(); }
         }
 
         internal void OnSceneChanged() {
-            // Restore a still-live original brain before invalidating cached
-            // references. Never dereference a destroyed native scene object.
             Release();
-            _fightView = null;
-            _fightVisibleSince = -1f;
-            CesiumLoader.SDK.Cameras.CameraService.InvalidateCaches();
+            _retryAt = DateTime.MinValue;
+            CameraService.InvalidateCaches();
         }
-
         public void Dispose() => Release();
     }
 }
