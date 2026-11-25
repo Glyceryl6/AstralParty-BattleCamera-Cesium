@@ -5,6 +5,7 @@ using Core;
 using Core.Mark;
 using Core.Scene;
 using Core.Unit;
+using Cinemachine;
 using FairyGUI;
 using GameLogic;
 using UI;
@@ -12,20 +13,15 @@ using UnityEngine;
 
 namespace BattleCamera.Features.Battle.CameraExperiments {
     internal sealed partial class BattleCameraControlService {
-        private Character? _nativeFollowCharacter;
-        private Vector3 _lastFreeCameraPosition;
-        private Vector3 _lastNativeFocusTarget;
-        // Authored map center is not the native FreeCameraObject's origin.
-        // Keep their difference when translating native portrait targets.
-        private Vector3 _nativePivotOffset;
         private static readonly FieldInfo? CachedMonsterSelect = typeof(UIManager).GetField(
             "_cachedBattleSelectMonsterWindow", BindingFlags.Instance | BindingFlags.NonPublic);
-        private bool _freeCameraPositionInitialized;
-        private bool _hasNativeFocusTarget;
-        private bool _nativeFocusSuppressed;
-        private const float NativeFocusEaseSpeed = 8f;
-
-        private bool HasNativeFollowTarget => _nativeFollowCharacter != null || _hasNativeFocusTarget;
+        private bool _manualCenter;
+        private Vector3 _manualPivot, _returnOffset;
+        private DateTime _returnStarted;
+        private object? _manualNativeCamera;
+        private bool _manualFreePositionValid;
+        private Vector3 _manualFreePosition;
+        private const double ReturnSeconds = .35;
 
         /// <summary>
         /// Resolve the native player portrait under the pointer using its own
@@ -33,7 +29,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         /// </summary>
         private bool TryGetPortraitAtPointer(out Character? character) {
             character = null;
-            if (!ZoomOrbit || _firstPersonNow || MarkInputConsume.IsConsumed() || !GameLogicManager.hasInstance) return false;
+            if ((!ZoomOrbit && !Unbounded) || _firstPersonNow || MarkInputConsume.IsConsumed() || !GameLogicManager.hasInstance) return false;
             try {
                 BattleInfoPanel? panel = GameLogicManager.inst.battle?.battleInfo;
                 UIBattleInfoPanel? ui = panel?.UIObject;
@@ -68,14 +64,11 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         }
 
         /// <summary>
-        /// The original BattleMonsterWindow selects a Character by the clicked
-        /// UIButton_MonsterItem and calls Character.SwitchCamera(). The MOD
-        /// owns the output CinemachineBrain, so mirror the same target rather
-        /// than waiting for the native camera to take over the render camera.
+        /// 只识别原版头像点击，用于结束手动平移；不拦截或重复调用游戏定位。
         /// </summary>
         private bool TryGetMonsterPortraitAtPointer(out Character? character) {
             character = null;
-            if (!ZoomOrbit || _firstPersonNow || !IsMonsterSelectionShowing() ||
+            if ((!ZoomOrbit && !Unbounded) || _firstPersonNow || !IsMonsterSelectionShowing() ||
                 !GameLogicManager.hasInstance) return false;
             try {
                 object? cached = CachedMonsterSelect?.GetValue(UIManager.inst);
@@ -92,151 +85,61 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
             return false;
         }
 
-        private void CalibrateNativeFocus() {
-            if (TryGetFreeCameraPosition(out Vector3 freePosition)) {
-                _nativePivotOffset = _pivot - freePosition;
-                _lastFreeCameraPosition = freePosition;
-                _freeCameraPositionInitialized = true;
-            } else {
-                _nativePivotOffset = Vector3.zero;
-                _freeCameraPositionInitialized = false;
+        // 原版运镜一直运行。只有手动平移造成的额外偏移需要单独消除，
+        // 不能把 freeObject 的瞬时移动当成最终渲染相机的位置。
+        private void ReturnToNative() {
+            if (!_manualCenter) return;
+            _returnOffset = _displayPivot - _nativePivot;
+            _manualCenter = false;
+            _returnStarted = DateTime.UtcNow;
+        }
+
+        private void RememberNativeFocus() {
+            _manualNativeCamera = _ownedBrain?.ActiveVirtualCamera;
+            _manualFreePositionValid = TryGetFreeCameraPosition(out _manualFreePosition);
+        }
+
+        private void TrackNativeFocusWhilePanned(CinemachineBrain brain) {
+            if (!_manualCenter) return;
+            if (!ReferenceEquals(brain.ActiveVirtualCamera, _manualNativeCamera) ||
+                (_manualFreePositionValid && TryGetFreeCameraPosition(out Vector3 position) &&
+                 (position - _manualFreePosition).sqrMagnitude > .01f)) {
+                ReturnToNative();
             }
         }
 
-        private void StartNativeFollow(Character? character) {
-            if (character == null) return;
-            _nativeFollowCharacter = character;
-            _hasNativeFocusTarget = false;
-            _nativeFocusSuppressed = false;
-            UpdateNativeFocusBaseline();
-        }
-
-        /// <summary>
-        /// The original CameraManager moves BattleSceneController.freeObject
-        /// to the clicked player's standLand. Track that native target as a
-        /// fallback (including cases where the exact portrait hit target is
-        /// hidden by a nested FairyGUI object), then follow the live actor.
-        /// </summary>
-        private bool TrackNativeKeyboardMovement() {
-            if (_firstPersonNow || !GameSettings.KeyControl ||
-                !TryGetFreeCameraPosition(out Vector3 position)) return false;
-            float horizontal = GameSettings.GetAxis("Horizontal");
-            float vertical = GameSettings.GetAxis("Vertical");
-            if (Math.Abs(horizontal) < .001f && Math.Abs(vertical) < .001f) return false;
-            if (_freeCameraPositionInitialized) {
-                Vector3 displacement = position - _lastFreeCameraPosition;
-                // Use the 60-units/s movement already applied by the native
-                // FreeCameraObject, rather than replacing it with a slower
-                // per-frame input multiplier. Reject teleports/focus jumps.
-                if (displacement.sqrMagnitude < 25f) {
-                    _pivot += new Vector3(displacement.x, 0f, displacement.z);
-                    _hasNativeFocusTarget = false;
-                    _nativeFollowCharacter = null;
-                    _nativeFocusSuppressed = true;
-                }
-            }
-            _lastFreeCameraPosition = position;
-            _freeCameraPositionInitialized = true;
-            return true;
-        }
-
-        private void TrackNativeFocus() {
-            if (!ZoomOrbit || _firstPersonNow || _nativeFocusSuppressed || !TryGetFreeCameraPosition(out Vector3 target)) return;
-            if (!_freeCameraPositionInitialized) {
-                // The native camera may become available one frame after
-                // Acquire; calibrate at the moment its transform first exists.
-                _nativePivotOffset = _pivot - target;
-                _lastFreeCameraPosition = target;
-                _freeCameraPositionInitialized = true;
-                return;
-            }
-            Vector3 change = target - _lastFreeCameraPosition;
-            if (change.sqrMagnitude > .0001f) {
-                // The native CameraManager already animates freeObject to the
-                // selected character's tile. Mirror its DELTA, not an absolute
-                // actor position + the stale map-center calibration: that
-                // produced a large screen-space drop at non-default zoom.
-                _pivot += new Vector3(change.x, 0f, change.z);
-                _lastFreeCameraPosition = target;
-                _lastNativeFocusTarget = target;
-                _hasNativeFocusTarget = false;
-            }
-        }
-
-        private bool TryGetFreeCameraPosition(out Vector3 position) {
+        private static bool TryGetFreeCameraPosition(out Vector3 position) {
             position = Vector3.zero;
             try {
                 BattleSceneController scene = BattleSceneController.inst;
-                if (scene == null || scene.freeObject == null ||
-                    !SafeTransformAccess.TryTransform(scene.freeObject, out Transform transform)) return false;
-                return SafeTransformAccess.TryPosition(transform, out position);
+                return scene != null && scene.freeObject != null &&
+                    SafeTransformAccess.TryTransform(scene.freeObject, out Transform transform) &&
+                    SafeTransformAccess.TryPosition(transform, out position);
             } catch { return false; }
         }
 
-        private void UpdateNativeFocusBaseline() {
-            if (!TryGetFreeCameraPosition(out Vector3 position)) return;
-            _lastFreeCameraPosition = position;
-            _freeCameraPositionInitialized = true;
+        private Vector3 ResolveBoardPivot() {
+            if (_manualCenter) return _manualPivot;
+            double t = Math.Max(0, Math.Min(1, (DateTime.UtcNow - _returnStarted).TotalSeconds / ReturnSeconds));
+            if (t >= 1) _returnOffset = Vector3.zero;
+            float remaining = (float)(1 - t * t * (3 - 2 * t));
+            return _nativePivot + _returnOffset * remaining;
         }
 
-        private Character? FindActorAtLand(Vector3 target) {
-            try {
-                if (!GameLogicManager.hasInstance || GameLogicManager.inst.battle == null) return null;
-                var players = GameLogicManager.inst.battle.PlayerDatas;
-                Character? matched = null;
-                float closest = 4f;
-                for (int i = 0; i < Math.Min(96, players.Count); i++) {
-                    Character? character = players[i]?.CharacterInst;
-                    UnitLand? land = character?.standLand;
-                    if (land == null || !SafeTransformAccess.TryTransform(land, out Transform landTransform) ||
-                        !SafeTransformAccess.TryPosition(landTransform, out Vector3 position)) continue;
-                    float distance = (new Vector2(position.x, position.z) -
-                        new Vector2(target.x, target.z)).sqrMagnitude;
-                    if (distance >= closest) continue;
-                    closest = distance;
-                    matched = character;
-                }
-                return matched;
-            } catch { return null; }
-        }
-
-        private void FollowNativeTarget() {
-            // All normal portrait buttons call the game's own
-            // Character.SwitchCamera/CameraManager.MoveCameraToPlayer. The
-            // freeObject is the authoritative native target; following its
-            // displacement preserves the current camera orbit and zoom.
-            // Never add the old static nativePivotOffset to an actor's tile.
-            TrackNativeFocus();
-        }
-
-        private void CancelNativeFollow() {
-            _nativeFollowCharacter = null;
-            _hasNativeFocusTarget = false;
-            _lastNativeFocusTarget = Vector3.zero;
-        }
-
-        private void ResetNativeFocusTracking() {
-            CancelNativeFollow();
-            _nativeFocusSuppressed = false;
-            _freeCameraPositionInitialized = false;
-            _lastFreeCameraPosition = Vector3.zero;
-            _nativePivotOffset = Vector3.zero;
-        }
-
-        private void FollowFirstPerson() {
-            if (!GameLogicManager.hasInstance) return;
+        private bool FollowFirstPerson() {
+            if (!GameLogicManager.hasInstance) return false;
             BattlePlayerData self = GameLogicManager.inst.battle?.GetSelfPlayerData();
-            if (self?.CharacterInst == null) return;
+            if (self?.CharacterInst == null) return false;
             if (!SafeTransformAccess.TryCharacterTransform(self.CharacterInst, out Transform transform) ||
-                !SafeTransformAccess.TryPosition(transform, out Vector3 location)) return;
-            if (!_firstPersonLookInitialized &&
-                SafeTransformAccess.TryRotation(transform, out Quaternion facing)) {
+                !SafeTransformAccess.TryPosition(transform, out Vector3 location)) return false;
+            if (!_firstPersonLookInitialized && SafeTransformAccess.TryRotation(transform, out Quaternion facing)) {
                 Vector3 forward = facing * Vector3.forward;
-                _lookYaw = Mathf.Atan2(forward.x, forward.z) * Mathf.Rad2Deg;
+                _lookYaw = (float)(Math.Atan2(forward.x, forward.z) * 180 / Math.PI);
                 _lookPitch = 0f;
                 _firstPersonLookInitialized = true;
             }
-            _pivot = location + new Vector3(0f, EyeHeight, 0f);
+            _firstPersonEye = location + new Vector3(0f, EyeHeight, 0f);
+            return true;
         }
     }
 }

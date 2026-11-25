@@ -15,7 +15,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private const float PanelScale = 1.18f;
         private const float HeaderWidth = 260f;
         private const float HeaderHeight = 54f;
-        private const float BodyHeight = 548f;
+        private const float BodyHeight = 650f;
         private const float SwitchWidth = 126f;
         private const float SwitchHeight = 39f;
 
@@ -29,16 +29,16 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
         private static readonly Color SecondaryText = new Color(.93f, .86f, .69f, 1f);
 
         private static readonly string[] Toggles = {
-            "滚轮缩放 / 右键旋转", "自由移动镜头", "第一人称跟随"
+            "滚轮缩放 / 右键旋转", "自由移动镜头", "第一人称跟随", "正交投影（棋盘）"
         };
         private static readonly string[] Adjustments = {
             "视角灵敏度", "平移速度", "滚轮速度", "第一人称高度"
         };
 
-        private readonly GGraph[] _switchFrames = new GGraph[3];
-        private readonly GTextField[] _switchCaptions = new GTextField[3];
+        private readonly GGraph[] _switchFrames = new GGraph[4];
+        private readonly GTextField[] _switchCaptions = new GTextField[4];
         private readonly GTextField[] _values = new GTextField[4];
-        private readonly bool[] _switchStates = new bool[3];
+        private readonly bool[] _switchStates = new bool[4];
         private GComponent? _container;
         private GComponent? _details;
         private GTextField? _heading;
@@ -141,7 +141,7 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
 
                 for (int i = 0; i < Toggles.Length; i++) {
                     int index = i;
-                    float y = 18f + i * 56f;
+                    float y = 18f + i * 48f;
                     AddText(body, Toggles[i], 21, 20f, y, 305f, 42f, PrimaryText);
                     var toggle = MakeButton(body, "BattleCamera.Switch." + i, "已关闭",
                         Width - SwitchWidth - 17f, y, SwitchWidth, SwitchHeight,
@@ -154,11 +154,11 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     _switchCaptions[i] = (GTextField)toggle.GetChildAt(1);
                 }
 
-                AddText(body, "镜头参数（仅本局生效）", 22, 18f, 198f, 405f, 35f,
+                AddText(body, "镜头参数（仅本局生效）", 22, 18f, 211f, 405f, 35f,
                     SecondaryText, bold: true);
                 for (int i = 0; i < Adjustments.Length; i++) {
                     int index = i;
-                    float y = 241f + i * 47f;
+                    float y = 252f + i * 44f;
                     AddText(body, Adjustments[i], 21, 20f, y, 186f, 38f, PrimaryText);
                     MakeButton(body, "BattleCamera.Minus." + i, "−", 219f, y, 43f, 38f,
                         () => OnAdjust?.Invoke(index, -1), ButtonFill);
@@ -167,12 +167,20 @@ namespace BattleCamera.Features.Battle.CameraExperiments {
                     MakeButton(body, "BattleCamera.Plus." + i, "+", 385f, y, 43f, 38f,
                         () => OnAdjust?.Invoke(index, 1), ButtonFill);
                 }
+                AddText(body, "固定视角（俯视、前视、右视为正交）", 19,
+                    20f, 430f, Width - 40f, 30f, SecondaryText, bold: true);
+                string[] views = { "俯视", "前视", "右视", "原版角度" };
+                for (int i = 0; i < views.Length; i++) {
+                    int action = i + 1;
+                    MakeButton(body, "BattleCamera.View." + action, views[i],
+                        20f + i * 108f, 464f, 103f, 39f, () => OnAction?.Invoke(action), ButtonFill);
+                }
                 MakeButton(body, "BattleCamera.FirstPerson", "切换第一人称",
-                    20f, 440f, Width - 40f, 39f, () => OnAction?.Invoke(0), ButtonFill);
+                    20f, 514f, Width - 40f, 39f, () => OnAction?.Invoke(0), ButtonFill);
                 MakeButton(body, "BattleCamera.Reset", "恢复原版视角",
-                    20f, 486f, Width - 40f, 39f, () => OnReset?.Invoke(), ButtonFill);
+                    20f, 561f, Width - 40f, 39f, () => OnReset?.Invoke(), ButtonFill);
                 AddText(body, "F6：第一人称模式下切换自由环顾", 17,
-                    20f, 525f, Width - 40f, 21f, SecondaryText, center: true);
+                    20f, 612f, Width - 40f, 24f, SecondaryText, center: true);
                 body.visible = false;
                 return true;
             } catch (Exception ex) {
