@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>BattleCamera</AssemblyName>
     <RootNamespace>BattleCamera</RootNamespace>
-    <Version>0.2.9</Version>
+    <Version>0.2.13</Version>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="UnityEngine.CoreModule">
@@ -16,13 +16,18 @@
       <HintPath>refs\UnityEngine.InputLegacyModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <!-- CesiumLoader.SDK: apcsm new 已附带在 refs\ -->
+    <!-- CesiumLoader.SDK 4.1.4：使用对应版本的 refs\CesiumLoader.SDK.dll（不随源码分发） -->
     <Reference Include="CesiumLoader.SDK">
       <HintPath>refs\CesiumLoader.SDK.dll</HintPath>
+      <Private>false</Private>
     </Reference>
     <!-- 游戏热更程序集(可选): mod 直接用游戏类型时, 把 DLL 放到 refs\ 即可自动引用 -->
     <Reference Include="AstralParty.Runtime">
       <HintPath>refs\AstralParty.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Cinemachine">
+      <HintPath>refs\Cinemachine.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UniTask">
@@ -33,8 +38,8 @@
       <HintPath>refs\Google.Protobuf.Runtime.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="FairyGUI" Condition="Exists('$(GameRefsDir)FairyGUI.dll')">
-      <HintPath>$(GameRefsDir)FairyGUI.dll</HintPath>
+    <Reference Include="FairyGUI" Condition="Exists('refs\FairyGUI.dll')">
+      <HintPath>refs\FairyGUI.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <!-- These are compile-only type-forwarding dependencies for users whose

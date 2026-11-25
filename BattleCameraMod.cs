@@ -20,7 +20,7 @@ namespace BattleCamera {
             "_cachedExpressionWindow", BindingFlags.Instance | BindingFlags.NonPublic);
 
         public override string Name => "BattleCamera";
-        public override string Version => "0.2.9";
+        public override string Version => "0.2.13";
         public override string Description => "战斗相机：常驻镜头控制、游戏内控制面板、原版快捷键设置";
 
         public override void OnLoad() => Log.Info("战斗相机已加载");
